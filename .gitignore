@@ -1,0 +1,12 @@
+node_modules/
+dist/
+debug/
+
+# Extracted from the game, and game screenshots: each copy builds its own from the local install.
+data/
+test/fixtures/
+
+.claude/
+
+# stray empty file
+/1

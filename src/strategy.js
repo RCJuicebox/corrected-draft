@@ -1,0 +1,1891 @@
+// Strategy advice computed from the game's save and the extracted game data.
+// Pure functions (no Electron), so it can be tested with plain Node:
+//   node -e "const s=require('./src/strategy'); console.log(JSON.stringify(s.analyze(state, data), null, 1))"
+//
+// The rules come from the game's own code (see the notes beside each one). Fight odds are
+// estimates: they ignore status effects and other rarer mechanics.
+
+const crypto = require('crypto');
+const { simulate, scaleEnemy } = require('./combat');
+
+// ---------- community knowledge (KuzziGames Discord, read November 2026) ----------
+
+// Secret codes posted publicly by the developer and moderators (pins in #general-rd and
+// #announcements; they say the codes are meant to be shared). The game only stores hashes,
+// so each is checked against the installed game's table and dropped if it is not there.
+const PUBLIC_CODES = [
+  'DOUBLEBATTLESPEEDPLEASE', 'LAUNCHPARTYTIMEWARPS', 'LAUNCHPARTYBATTLES', 'FIRSTTHREESKETCHESOFTHEWEEK',
+  'IJUSTWANTADECENTBRUSH', 'PARAGONCARDPLEASE', 'TGIFTIMETOGRIND', 'MIDCLASSHEROSPECIAL', 'READYFORBATTLE',
+  'HAPPYTURKEYDAY2020', 'HAPPYTURKEYDAY2021', 'HAPPYTURKEYDAY2022', 'HAPPYTURKEYDAY2023',
+  'HAPPYTURKEYDAY2024', 'HAPPYTURKEYDAY2025', 'HAPPYTURKEYDAY2026',
+];
+
+// Player tips per universe, summarised from the Discord's PR Universes thread and searches.
+const COMMUNITY_TIPS = {
+  'mv-easy-2': [
+    'Players call PR2 brush-dependent and recommend an Acrylic reward brush of ×7 or more. Clears reported at 2.5 to 4 days.',
+    'Once Framed sketches unlock, stack parry chance and parry damage (Reward Booster on Buff Beetle) so Ink Son kills himself; that carries you from about e30 to e66–70 through Dumb Door, Sub Xerox and maybe Eisen.',
+    'Around e66–70 Erased Face and Bent Nail become beatable. The Artist needs roughly 2M HP and 800K ATK.',
+    'Vulnerable sketches are brutal here; leave them hidden.',
+  ],
+  'mv-easy-5': [
+    'A stat check: about 5e8–1e9 QE spent on HP and ATK (around 1.6K ATK, 8–10K HP) is enough. Having PR3 and PR4 cleared helps (PR4 gives the Reward Booster here).',
+    'Early on, do quick Wax runs (rush Fountain Pen Duelist or Mannequin) and Redraw after about 60 seconds. Portfolio Review 5; priority 1: Stick Man, Smudge, Perspective Block, Stick Knight, Broccoli Grove, Static Steed; priority 2: Fountain Pen Duelist, Contrast Crusher, Stick Ribs, Ink Blot, Viscous Blob, Mannequin. Fight Fountain Pen Duelist with Auto-Challenge off.',
+    'For the final run, redraw until you have 3 of Ronin, Rusty Mech, Fountain Pen Duelist, Scorp Mech, Spire. Six-Fingered Hand falls at about 1.5K ATK (you strike twice first). Boost Six-Fingered Hand or Off-Center Portrait.',
+    'The softcap here applies to pending QE before the time divisor.',
+    'Bank Temporal Skips before starting: about 4, or 2 with the code brush (players report about 2 hours that way). Don\'t start PR5 without a decent Graphite, Wax or QE brush.',
+  ],
+  'mv-easy-3': ['PR3 and PR5 are the usual places to farm brushes. Guide: guarantee Plague Doctor, Griffin Head, Viking Longship, Guillotine, Trebuchet, Broken Astronaut, Erased Face; boost Erased Face and Trebuchet; the Artist needs about 3.7M HP and 1.4M ATK.'],
+  'mv-easy-4': ['Players call PR4 the "no softcaps" universe.'],
+  'mv-easy-1': ['Community advice: wait until PR2–5 are cleared, you have 50+ enhanced feats and reward brushes for the first four currencies. While there, feats count ×0.111 each instead of ×0.01.'],
+  'mv-medium-1': [
+    'The usual next step after PR2–5. The first player to clear it suggests: a Home run first to reach 70+ feats, reward brushes of about ×20 (at least ×10) for Graphite, Wax, Charcoal and Marker, the code brush, and a Wax or Charcoal concept brush.',
+    'Progress comes from milestone sketches: redraw until Sub Xerox shows (Wax 2); Miranara is an easy kill once rolled (Graphite 3, Charcoal 2); Ink Son also pays Charcoal. The Unlabeled Thing costs Marker.',
+    'The PR2 attack-speed perk is about 15% extra damage against this Artist.',
+  ],
+  'mv-medium-5': ['The developer warns it is much harder than the other Parallax universes: do Orthogonal first.'],
+  'mv-original': [
+    'Some players return Home after PR2–5 to reach 70+ enhanced feats and level preserved skills before PA1; others go straight to PA1.',
+    'Artist guide (pinned): maximise Lifesteal (meditate for it), then Armor; boost Erased Face and Paragon; turn off Victory Lap; ramp up at Porch Pirate (Intercept), then Sacred Elephant (Inspiration/Haste stacks), then Blunt Pencil, then the Artist.',
+    'Nascent Paragon at about e54–60 (pinned): guarantee Viking Longship, Ink-drip Stalker, Trebuchet, Broken Astronaut, Erased Face, plus Tockies, Eye Zen and Bikachu (or Patchy Ken); boost Bent Nail and Erased Face; Precise Eraser on Nascent Paragon; meditate for Armor.',
+  ],
+};
+
+// General tips from the progression threads, shown under Principles.
+const COMMUNITY_GENERAL = [
+  'Early in a run, surviving matters more than damage: one win is enough to unlock a sketch.',
+  'Sketches appear in Glossary order. If a run has passed the spot where a sketch you need would appear, quick-redraw instead of waiting.',
+  'Banishing replaces a sketch with one of the same or lower chance; Clockwork Heart is a safe first banish.',
+  'Use the Reward Booster on a sketch that pays your next milestone currency, or one whose stats help you beat a new sketch. It is not retroactive, so use it before the first win.',
+  'Generators count toward Concept Milestones, so a run left idle can still reach one.',
+  'A permanent Graphite milestone is worth a long run even if it barely helps that run.',
+  'Pick universes your brushes work in: check which currencies a universe allows, and its length. For a first reincarnation, PR3 and PR4 are the safe picks.',
+  'While playing actively, wait at most 30–60 minutes for a Concept milestone; only a permanent Graphite milestone is worth waiting an hour or more. If a generator milestone is close and doubling is slow, Redrawing before softcap 10 is fine.',
+  'Don\'t sink more than about 10% of your QE into Targeted Redraw; generators, currencies and ATK/HP come first.',
+  'Short, fast Redraws (Portfolio Review at 5, glance and reset) to hunt missing Rough and Framed sketches pay off later: easier sketches make the harder ones beatable.',
+  'Most of a sketch\'s rewards come well before Max Victories. With Quintessence Pinnacle each maxed sketch multiplies QE gained from then on, so max the easy ones early in a run, not at the end.',
+  'Home Reward Booster order players use: Mannequin, then Flayed Study, then Vanishing Pointless / Stubby Brawler / Tiny-Head Titan, then Erased Face and Paragon. Erased Face is called the best boost; if you can\'t beat it yet, boost Trebuchet.',
+  'Not every Redraw is meant to be played: reroll 5–15 times for a good one (your guaranteed sketches plus a few Rough/Framed), then play that one through. Players say 10–15 minutes of rerolling is always worth it.',
+  'Guarantees are free, so fill every slot. Guarantee the sketches that pay the most of the currency you need a milestone in, then stat sketches; with only one or two Framed slots, guarantee the furthest ones.',
+  'More HP and ATK alone won\'t beat an Artist; it takes the right Rough/Framed loadout. One common route is Berserk with enough Lifesteal to stay alive while Frailty or Brittle stacks build on the Artist.',
+  'Showdown is good for a sketch you beat once by luck but usually lose to.',
+  'A common order after the first Home clear: PR3, PR3 again, PR4, PR5, PR2. PR3 suits weak brushes; PR5 wants the code brush and banked Temporal Skips.',
+  'Brush rotation: equal-time rotation is poor when one brush is far better than the rest. Hit your milestones with the resource brushes, then spend most of the time on your best QE or concept brush.',
+  'PR3 is the quickest universe to farm brushes in.',
+  'Reincarnate after the Artist dies and QE growth has slowed; hover the universe to preview its repeat rewards. You cannot fight the same Artist again until you reincarnate.',
+];
+
+// ---------- numbers ----------
+
+// Power of ten of a save number ("8711.7", "2.6e+93", 5), or -Infinity for zero or junk.
+function lg(v) {
+  if (v === null || v === undefined) return -Infinity;
+  if (typeof v === 'number') return v > 0 ? Math.log10(v) : -Infinity;
+  const s = String(v).trim();
+  const n = Number(s);
+  if (Number.isFinite(n)) return n > 0 ? Math.log10(n) : -Infinity;
+  const m = /^([\d.]+)e\+?(-?\d+)$/i.exec(s);
+  return m && Number(m[1]) > 0 ? Math.log10(Number(m[1])) + Number(m[2]) : -Infinity;
+}
+const num = (v) => {
+  const n = Number(v);
+  if (Number.isFinite(n)) return n;
+  const l = lg(v);
+  return l === -Infinity ? 0 : Math.pow(10, l);
+};
+const addLog = (a, b) => (a === -Infinity ? b : b === -Infinity ? a : Math.max(a, b) + Math.log10(1 + Math.pow(10, -Math.abs(a - b))));
+
+const SUFFIX = ['', 'K', 'M', 'B', 'T', 'Qa', 'Qi', 'Sx', 'Sp', 'Oc', 'No'];
+// Formats a number given as its power of ten, like the game's standard notation.
+function fmtLog(l) {
+  if (l === -Infinity || l === null || Number.isNaN(l)) return '0';
+  if (l < 4) {
+    const v = Math.pow(10, l);
+    return v >= 100 ? String(Math.round(v)) : String(Number(v.toFixed(v >= 10 ? 1 : 2)));
+  }
+  const e = Math.floor(l + 1e-9);
+  const group = Math.floor(e / 3);
+  if (group < SUFFIX.length) {
+    const lead = Math.pow(10, l - group * 3);
+    return `${lead >= 100 ? lead.toFixed(0) : lead >= 10 ? lead.toFixed(1) : lead.toFixed(2)}${SUFFIX[group]}`;
+  }
+  return `${Math.pow(10, l - e).toFixed(2)}e${e}`;
+}
+const fmt = (v) => fmtLog(lg(v));
+const fmtSecs = (s) => (s < 90 ? `${Math.max(1, Math.round(s))}s` : s < 5400 ? `${Math.round(s / 60)} min` : `${(s / 3600).toFixed(1)} h`);
+const pretty = (id) => String(id).replace(/[-_]/g, ' ').replace(/^\w/, (c) => c.toUpperCase());
+const camelWords = (k) => k.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^\w/, (c) => c.toUpperCase());
+
+// ---------- game rules ----------
+
+const MILESTONE_FALLBACK = [3.2089785172762535, 7.224719895935548, 9.505149978319906, 15, 34.82125143154594, 80, 150, 308.2547148025825, 616, 1024, 1618];
+const POP_CRITIQUE_ATTEMPTS = 3; // attempts per Redraw (`Bc=3` in the game's store)
+const DIFFICULTY_NAME = { original: 'Home', easy: 'Proximal', medium: 'Parallax', hard: 'Orthogonal', brutal: 'Farfield' };
+const GATE = { medium: ['easy', 3], hard: ['medium', 3] }; // three different clears of the previous tier
+
+// Softcap tier for a pending amount: floor(log2(pending / base)) + 1 once pending reaches the base
+// (`qr` in the game). The base is lifetime QE in this universe (`Ci`), or 1000 before the first Redraw.
+function softcapTier(pendingLog, baseLog) {
+  if (pendingLog === -Infinity || pendingLog < baseLog) return 0;
+  return Math.floor((pendingLog - baseLog) / Math.log10(2) + 1e-12) + 1;
+}
+const tierStartLog = (baseLog, tier) => baseLog + (tier - 1) * Math.log10(2);
+
+// Softcap strength (`rf` in the game): each tier divides QE gain by 2n, and every 10th tier by
+// 10d·n instead (n = the universe's softcapTierPenaltyMultiplier, 1 by default).
+const softcapN = (u) => Number(((u && u.constraints) || {}).softcapTierPenaltyMultiplier) || 1;
+function softcapDivisorLog(tier, n, reduction = 0) {
+  if (tier <= 0) return 0;
+  const tens = Math.floor(tier / 10);
+  let l = (tier - tens) * Math.log10(2 * n);
+  for (let d = 1; d <= tens; d++) l += Math.log10(Math.max(2, 10 * d - reduction) * n);
+  return l;
+}
+// Concept Milestone multipliers (`Xn`): reaching level m multiplies that link's production by
+// 10^this (M1 switches the link on).
+const milestoneStepLog = (m) => (m <= 1 ? 0 : m <= 4 ? 3 : m <= 7 ? 6 : m <= 10 ? 9 : 12);
+const curKey = (cur) => cur.charAt(0).toLowerCase() + cur.slice(1).replace(/\s+/g, '');
+const PERMANENT_WAIT_MIN = 18 * 60; // longest wait for a permanent milestone worth holding a run for
+
+// Stat values from the save's playerStats.
+function playerStats(state) {
+  const p = {};
+  for (const [k, v] of Object.entries(state.playerStats || {})) p[k] = num(v);
+  return p;
+}
+
+// Seconds to deal `hp` damage at `dps`, where each hit (every `interval` s) adds `ramp` to the
+// damage multiplier: hits n solve n + ramp·n²/2 = hp / damagePerHit.
+function timeToKill(hp, dps, interval, ramp) {
+  if (!(dps > 0)) return Infinity;
+  if (!(ramp > 0)) return hp / dps;
+  const perHit = dps * interval;
+  const hits = (-1 + Math.sqrt(1 + 2 * ramp * hp / perHit)) / ramp;
+  return Math.min(hp / dps, hits * interval);
+}
+
+// Fight odds from simulating the game's combat loop (see combat.js). `winRate` is the share of
+// simulated fights won; `ttk` the average time of a win, `ttd` of a loss (seconds).
+function estimateFight(P, enemy, universe, ta) {
+  const vulnerable = Array.isArray((enemy.stats || {}).vulnerability);
+  const r = simulate(P, enemy, universe, ta);
+  let verdict = r.winRate >= 0.9 ? 'win' : r.winRate >= 0.35 ? 'close' : 'lose';
+  if (verdict === 'win' && r.ttk > 180) verdict = 'slow';
+  return { verdict, ttk: r.ttk, ttd: r.ttd, winRate: r.winRate, vulnerable };
+}
+
+// The old closed-form estimate, kept for comparison in tests: time for each side to bring the
+// other to zero with average hits.
+function averageHitEstimate(P, enemy, universe, ta) {
+  const st = enemy.stats || {};
+  const c = (universe && universe.constraints) || {};
+  const vulnerable = Object.prototype.hasOwnProperty.call(st, 'vulnerability');
+  const hp = (st.maxHp || 1) * (universe ? universe.enemyHealthMultiplier : 1) * (vulnerable ? (c.vulnerableSketchHealthMultiplier || 1) : 1);
+  const atk = (st.attack || 0) * (universe ? universe.enemyAttackMultiplier : 1) * (vulnerable ? (c.vulnerableSketchAttackMultiplier || 1) : 1);
+  const pct = (x) => Math.min(100, Math.max(0, x || 0)) / 100;
+
+  const pInt = (P.attackSpeed || 1000) / ta / 1000;
+  const pAvg = ((P.minDamage || 75) + (P.maxDamage || 125)) / 200;
+  const pCrit = 1 + pct(P.critChance) * ((P.critDmg || 150) / 100 - 1) * (1 - 0.5 * pct(st.glancingBlow));
+  const pMiss = (1 - pct(st.dodge) * (1 - pct(P.accuracy))) * (1 - pct(st.parry) * (1 - pct(P.accuracy)));
+  const pHit = Math.max(0, (P.attack || 0) * pAvg - Math.max(0, (st.armor || 0) - (P.armorPen || 0))) * pCrit * pMiss * (1 - pct(st.absorb));
+
+  const eInt = (st.attackSpeed || 1000) / ta / 1000;
+  const eAvg = ((st.minDamage || 75) + (st.maxDamage || 125)) / 200;
+  const eCrit = 1 + pct(st.critChance) * ((st.critDmg || 150) / 100 - 1) * (1 - 0.5 * pct(P.glancingBlow));
+  const eMiss = (1 - pct(P.dodge) * (1 - pct(st.accuracy))) * (1 - pct(P.parry) * (1 - pct(st.accuracy)));
+  const eHitDps = Math.max(0, atk * eAvg - Math.max(0, (P.armor || 0) - (st.armorPen || 0))) * eCrit * eMiss * (1 - pct(P.absorb)) / eInt;
+
+  // Frailty (+1% damage taken per stack) and Electrocute (up to +1% per stack, 0.5% on average)
+  // stack on every hit, so damage per hit grows through the fight.
+  const ramp = (s) => ((s.frailtyChance || 0) / 100) * 0.01 + ((s.electrocuteChance || 0) / 100) * 0.005;
+  const pDps = pHit / pInt - (st.regen || 0) * ta - eHitDps * pct(st.lifesteal);
+  const eDps = eHitDps - (P.regen || 0) * ta;
+  const ttk = timeToKill(hp, pDps, pInt, ramp(P));
+  const ttd = timeToKill(P.maxHp || 1, eDps, eInt, ramp(st));
+  let verdict;
+  if (ttk === Infinity) verdict = 'lose';
+  else if (ttk <= 0.7 * ttd) verdict = 'win';
+  else if (ttk <= 1.3 * ttd) verdict = 'close';
+  else verdict = 'lose';
+  if (verdict === 'win' && ttk > 300) verdict = 'slow';
+  return { verdict, ttk, ttd, vulnerable };
+}
+
+// ---------- the analysis ----------
+
+// `history` is optional: earlier readings [{ t, redrawCount, pendingLog }] used for the
+// pending-QE doubling time (the main process keeps them between polls).
+// `events` is optional too: { deaths: [{ t, redrawCount, id, n }] }, deaths the main process saw
+// while watching the save (the save itself only has a total, not which sketch did it).
+function analyze(state, data, now = Date.now(), history = [], events = {}) {
+  const ctx = buildContext(state, data, now, history);
+  ctx.history = history || [];
+  ctx.deaths = (events.deaths || []).filter((d) => d.redrawCount === ctx.redrawCount && now - d.t <= DEATH_WINDOW_MS);
+  const sections = [];
+  const run = (title, fn, opts = {}) => {
+    try {
+      const items = fn(ctx).filter(Boolean);
+      if (items.length) sections.push({ title, items, ...opts });
+    } catch (err) {
+      sections.push({ title, items: [{ kind: 'warn', text: `Could not work this out: ${err.message}` }] });
+    }
+  };
+  // A game update can rename what the extractor looks for; say so instead of giving thin advice.
+  const missing = [['skills', 'skills'], ['universes', 'universes'], ['shopUpgrades', 'Shop upgrades']]
+    .filter(([k]) => !(data[k] || []).length).map(([, label]) => label);
+  if (missing.length) {
+    sections.push({ title: 'Game data incomplete', items: [{ kind: 'warn', text: `The helper could not read the game's ${missing.join(', ')}.`,
+      sub: 'A game update probably changed its layout. Advice that needs them is skipped. Re-run "npm run extract", and if that still reports 0, the extractor needs updating.' }] });
+  }
+  run('Do now', doNow);
+  run('Concept Milestones', milestones);
+  run('Redraw', redraw);
+  run('Fight plan', fightPlan);
+  run('Skills to buy (Quintessence)', skills);
+  run('Shop auto-buy', shop);
+  run('Multiverse', multiverse);
+  // The Brush tab.
+  run('Pending brush', nextBrush, { tab: 'brush' });
+  run('Brush tier chances', brushTierChances, { tab: 'brush' });
+  // The Presets tab.
+  run('Reward presets', (c) => presetItems(c, 0, ALL_CURRENCIES.length), { tab: 'presets' });
+  run('QE and Concept presets', (c) => presetItems(c, ALL_CURRENCIES.length, PRESET_KEYS.length), { tab: 'presets' });
+  run('Brush to wear', (c) => [brushAdvice(c) || { kind: 'ok', text: 'Your equipped brush is right for now.' }], { tab: 'brush' });
+  // The Uni Skills tab.
+  run('Skills this universe keeps', uniSkills, { tab: 'uni' });
+  for (const u of clearedUniverses(ctx)) {
+    // Open while some of its skills are not purchased yet.
+    const missing = u.preservedSkills.some((id) => !(num((ctx.state.skillLevels || {})[id]) > 0));
+    run(`Cleared: ${universeLabel(u)}`, (c) => clearedUniverseSkills(c, u), { tab: 'uni', collapsed: !missing });
+  }
+  run('Principles', principles, { collapsed: true });
+  let matrix = null;
+  try { matrix = brushMatrix(ctx); } catch { /* the Brushes tab stays empty */ }
+  return { sections, matrix, universe: ctx.universe ? ctx.universe.typeCode : null };
+}
+
+// Minutes for pending QE to double, from the oldest reading in this Redraw at least 3 minutes old.
+function doublingMinutes(history, redrawCount, pendingLog, now) {
+  const base = (history || []).filter((h) => h.redrawCount === redrawCount && now - h.t >= 180000 && h.pendingLog > -Infinity)
+    .sort((a, b) => a.t - b.t)[0];
+  if (!base || pendingLog === -Infinity) return null;
+  const doublings = (pendingLog - base.pendingLog) / Math.log10(2);
+  if (doublings <= 0) return Infinity;
+  return (now - base.t) / 60000 / doublings;
+}
+
+// Power of ten of a currency's earnings per minute in this Redraw, from the readings the main
+// process keeps (null: not enough readings yet; -Infinity: not growing).
+function earnedRateLog(ctx, cur) {
+  const c = ctx.chain.find((x) => x.currency === cur);
+  const base = (ctx.history || []).filter((h) => h.redrawCount === ctx.redrawCount && ctx.now - h.t >= 180000 && h.earned && h.earned[cur] !== undefined)
+    .sort((a, b) => a.t - b.t)[0];
+  if (!c || !base) return null;
+  if (!(c.earnedLog > base.earned[cur])) return -Infinity;
+  const gainedLog = c.earnedLog + Math.log10(1 - Math.pow(10, base.earned[cur] - c.earnedLog));
+  return gainedLog - Math.log10((ctx.now - base.t) / 60000);
+}
+
+// Minutes until a currency's earnings this Redraw reach 10^targetLog at the current rate.
+function etaMinutes(ctx, cur, targetLog) {
+  const c = ctx.chain.find((x) => x.currency === cur);
+  if (!c) return null;
+  if (c.earnedLog >= targetLog) return 0;
+  let r = earnedRateLog(ctx, cur);
+  if (r === null) {
+    // No readings yet: the scaling generator's rate is known from the save.
+    const g = generatorPerMin(ctx, cur);
+    if (!(g > 0)) return null;
+    r = Math.log10(g);
+  }
+  if (r === -Infinity) return Infinity;
+  const leftLog = targetLog + Math.log10(1 - Math.pow(10, c.earnedLog - targetLog));
+  return Math.pow(10, leftLog - r);
+}
+
+// Per-minute output of a currency's scaling generator: 0.01%/s of its battle earnings this Redraw.
+function generatorPerMin(ctx, cur) {
+  if (!ctx.state[SCALING_GENERATOR[cur]]) return 0;
+  const B = num((ctx.state.totalBattleEarnedCurrencies || {})[cur]);
+  return 1e-4 * (Number(ctx.fund.generatorMultiplier) || 1) * (Number(ctx.fund[`${curKey(cur)}GeneratorMultiplier`]) || 1) * ctx.ta * B * 60;
+}
+
+// Whether staying in this Redraw still grows lifetime QE (the next softcap base) faster than the
+// run has on average. A Redraw turns lifetime L into L + P, so the run's average growth is
+// ln((L+P)/L) per minute of run time and its current growth (dP/dt)/(L+P). Once the current rate
+// drops below the average, a fresh run would grow it faster (derived from the game's rules).
+function qeGrowth(ctx) {
+  const base = (ctx.history || []).filter((h) => h.redrawCount === ctx.redrawCount && ctx.now - h.t >= 180000 && h.pendingLog > -Infinity)
+    .sort((a, b) => a.t - b.t)[0];
+  const L = ctx.redrawCount === 0 ? ctx.softcapBaseLog : ctx.lifetimeLog;
+  if (!base || ctx.pendingLog === -Infinity || L === -Infinity || !(ctx.runMinutes > 1)) return null;
+  const rel = (x) => Math.pow(10, Math.min(300, x - L));
+  const P = rel(ctx.pendingLog);
+  const perMin = (P - rel(base.pendingLog)) / ((ctx.now - base.t) / 60000);
+  const now = Math.max(0, perMin) / (1 + P);
+  const avg = Math.log(1 + P) / ctx.runMinutes;
+  return { now, avg, ratio: avg > 0 ? now / avg : Infinity };
+}
+
+// A permanent Concept Milestone (Graphite; Wax and Charcoal with the PR1 perk) that the current
+// earnings reach within PERMANENT_WAIT_MIN.
+function permanentMilestoneInReach(ctx) {
+  const perks = new Set(ctx.mv.firstClearPerkIds || []);
+  const keep = new Set(['Graphite', ...(perks.has('preserve-wax-charcoal-milestones') ? ['Wax', 'Charcoal'] : [])]);
+  let best = null;
+  for (const c of ctx.chain) {
+    if (!keep.has(c.currency) || c.index >= ctx.cut || c.milestone < 1) continue;
+    const thr = ctx.thresholds[c.milestone];
+    if (thr === undefined || c.earnedLog >= thr) continue;
+    const eta = etaMinutes(ctx, c.currency, thr);
+    if (eta === null || eta > PERMANENT_WAIT_MIN) continue;
+    if (!best || eta < best.eta) best = { currency: c.currency, level: c.milestone + 1, eta };
+  }
+  return best;
+}
+
+// The current universe's Artist unlock tool while it is not bought yet. Its cost gets the
+// currency's tool discount and the multiverse tool-cost effect, like any tool.
+function artistTool(ctx) {
+  const { universe, mv, state, fund } = ctx;
+  if (!universe || !universe.artistTool || mv.currentUniverseArtistUnlocked || mv.currentUniverseArtistDefeated) return null;
+  const cur = universe.artistTool.currency;
+  const disc = Math.min(99, Number(fund[`${curKey(cur)}UpgradeCost`]) || 0);
+  const costLog = universe.artistTool.costLog10 + Math.log10(1 - disc / 100) - Math.log10(1 + (Number(ctx.eff.toolCostMultiplier) || 0));
+  const payers = ctx.fights.filter((f) => (f.verdict === 'win' || f.verdict === 'slow') && paysCurrency(f, cur));
+  const rate = earnedRateLog(ctx, cur);
+  const c = ctx.chain.find((x) => x.currency === cur);
+  // With no history yet, a currency past the chain cut or with no Concepts of its own cannot be growing.
+  const cannotGrow = !c || c.index >= ctx.cut || !(c.conceptsLog > -Infinity);
+  return { cur, costLog, haveLog: lg((state.currencies || {})[cur]), payers, growing: rate !== null ? rate > -Infinity : !cannotGrow,
+    unknown: rate === null && !cannotGrow, earnedLog: c ? c.earnedLog : -Infinity };
+}
+
+function artistToolItem(ctx) {
+  const t = artistTool(ctx);
+  if (!t) return null;
+  const name = 'the Artist tool';
+  if (t.haveLog >= t.costLog) {
+    return { kind: 'do', text: `Buy ${name} now: you have ${fmtLog(t.haveLog)} of ${fmtLog(t.costLog)} ${t.cur}.`,
+      sub: 'The unlock stays through Redraws; the currency does not.' };
+  }
+  const auto = (ctx.data.shopUpgrades || []).filter((u) => u.currency === t.cur && (ctx.state.autoBuyEnabled || {})[u.id]).map((u) => camelWords(u.stat));
+  const save = auto.length ? `turn off auto-buy for ${t.cur} upgrades (${auto.join(', ')}) and spend no ${t.cur} on tools or Showdown` : `spend no ${t.cur} (Shop, tools, Showdown)`;
+  if (!t.payers.length && !t.growing && !t.unknown) {
+    return { kind: 'do', text: `Artist tool: ${fmtLog(t.haveLog)} of ${fmtLog(t.costLog)} ${t.cur}, and this Redraw has no more ${t.cur} to give.`,
+      sub: `Every sketch that pays ${t.cur} is maxed or unbeatable. This Redraw earned ${fmtLog(t.earnedLog)} ${t.cur} in all, so ${t.earnedLog >= t.costLog ? 'the next one will be enough if you keep it' : 'it may take more than one Redraw'}: from the start of the next Redraw, ${save}, and buy the tool first. The unlock stays through Redraws.` };
+  }
+  return { kind: 'do', text: `Save ${t.cur} for ${name}: ${fmtLog(t.haveLog)} of ${fmtLog(t.costLog)}.`,
+    sub: `${save.charAt(0).toUpperCase() + save.slice(1)}.${t.payers.length ? ` Beatable sketches still paying ${t.cur}: ${t.payers.slice(0, 3).map((f) => f.name).join(', ')}.` : ''} Don't Redraw first: a Redraw zeroes ${t.cur}, but the unlock stays.` };
+}
+
+// Public codes the player has not redeemed, split into usable now and usable later.
+function secretCodeStatus(state, data, now) {
+  const table = new Map((data.secretCodes || []).map((c) => [c.hash, c]));
+  if (!table.size) return { now: [], later: [] };
+  const redeemed = new Set(state.redeemedSecretCodeIds || []);
+  const clears = Number((state.multiverse || {}).totalArtistClears) || 0;
+  const medals = new Set(state.achievedMedals || []);
+  const d = new Date(now);
+  const month = d.getMonth() + 1, day = d.getDate(), weekday = d.getDay();
+  const out = { now: [], later: [] };
+  const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  // Medals a code waits on, with how to earn them (from the game's medal texts).
+  const MEDAL_HINT = { artist_link_click: 'the "Credit Where Due" feat: click any Kuzzi artist credit link in the game' };
+  const texts = new Set([...PUBLIC_CODES, ...(data.secretCodes || []).map((c) => c.publishedCode).filter(Boolean)]);
+  for (const text of texts) {
+    const hash = crypto.createHash('sha256').update(text.toUpperCase().replace(/[^A-Z0-9]/g, '')).digest('hex');
+    const c = table.get(hash);
+    if (!c || redeemed.has(c.id)) continue;
+    const r = c.reward || {};
+    const reward = r.kind === 'battleSpeedup' ? `+${r.minutes} min Battle Speedup` : r.kind === 'timeSkips' ? `+${r.amount} Temporal Skips`
+      : r.kind === 'cards' ? `${r.cards} card${r.cards > 1 ? 's' : ''}` : r.kind === 'brush' ? `a tier ${r.tier} brush` : r.kind;
+    // Same checks as the game's redeem function.
+    let wait = null;
+    if (clears < c.minimumCompletions) wait = `after ${c.minimumCompletions} Artist clears (you have ${clears})`;
+    else if (c.requiredMonth !== undefined && month !== c.requiredMonth) wait = `in month ${c.requiredMonth}`;
+    else if (c.requiredMonthOrDay && month !== c.requiredMonthOrDay.month && day !== c.requiredMonthOrDay.day) wait = `in ${MONTHS[c.requiredMonthOrDay.month - 1]} or on day ${c.requiredMonthOrDay.day} of any month`;
+    else if (c.requiredWeekday !== undefined && weekday !== c.requiredWeekday) wait = `on ${['Sundays', 'Mondays', 'Tuesdays', 'Wednesdays', 'Thursdays', 'Fridays', 'Saturdays'][c.requiredWeekday]}`;
+    else if (c.requiredDayDivisor && day % c.requiredDayDivisor !== 0) wait = `on days divisible by ${c.requiredDayDivisor}`;
+    let action = null; // something the player can do right now to make the code usable
+    if (!wait && c.requiredMedal && !medals.has(c.requiredMedal)) {
+      wait = `after ${MEDAL_HINT[c.requiredMedal] || 'a specific feat medal'}`;
+      if (MEDAL_HINT[c.requiredMedal]) action = MEDAL_HINT[c.requiredMedal];
+    }
+    // Codes that only work on some days; the alert strip watches these so a usable day is not missed.
+    const dated = c.requiredMonth !== undefined || !!c.requiredMonthOrDay || c.requiredWeekday !== undefined || !!c.requiredDayDivisor;
+    const next = dated && clears >= c.minimumCompletions && !codeDateOk(c, d) ? nextCodeDay(c, d) : null;
+    if (next) wait += ` (next: ${MONTHS[next.getMonth()].slice(0, 3)} ${next.getDate()})`;
+    (wait ? out.later : out.now).push({ text, reward, wait, action, dated, next: next ? next.getTime() : null, kind: r.kind, minutes: r.minutes || 0 });
+  }
+  return out;
+}
+
+// The game's date checks for a code, on a given local date.
+function codeDateOk(c, d) {
+  const month = d.getMonth() + 1, day = d.getDate();
+  if (c.requiredMonth !== undefined && month !== c.requiredMonth) return false;
+  if (c.requiredMonthOrDay && month !== c.requiredMonthOrDay.month && day !== c.requiredMonthOrDay.day) return false;
+  if (c.requiredWeekday !== undefined && d.getDay() !== c.requiredWeekday) return false;
+  if (c.requiredDayDivisor && day % c.requiredDayDivisor !== 0) return false;
+  return true;
+}
+
+// Start of the next day (after `from`) on which the code's date checks pass, or null.
+function nextCodeDay(c, from) {
+  const d = new Date(from.getFullYear(), from.getMonth(), from.getDate());
+  for (let i = 1; i <= 400; i++) {
+    d.setDate(d.getDate() + 1);
+    if (codeDateOk(c, d)) return new Date(d);
+  }
+  return null;
+}
+
+// Alerts for the always-visible strip: unredeemed date-limited codes usable today.
+function codeAlerts(state, data, now) {
+  return secretCodeStatus(state, data, now).now.filter((c) => c.dated).map(({ text, reward }) => ({ text, reward }));
+}
+
+function buildContext(state, data, now, history) {
+  const fund = state.fundamentals || {};
+  const mv = state.multiverse || {};
+  const universes = data.universes || [];
+  const universe = universes.find((u) => u.id === mv.currentUniverseId) || null;
+  const currencies = data.currencyOrder && data.currencyOrder.length ? data.currencyOrder : Object.keys(state.currencies || {});
+  const thresholds = data.milestonesLog10 && data.milestonesLog10.length ? data.milestonesLog10 : MILESTONE_FALLBACK;
+  const P = playerStats(state);
+  const ta = Number(fund.timeAcceleration) || 1;
+  const maxVictories = Number(fund.maxVictories) || 0;
+  const victories = state.sketchVictories || {};
+  const hidden = new Set(state.hiddenSketches || []);
+  const info = new Map((data.sketchInfo || []).map((s) => [s.id, s]));
+  const skillById = new Map((data.skills || []).map((s) => [s.id, s]));
+
+  // Concept chain: a currency's Concepts produce the previous currency's Concepts once that
+  // currency has Milestone 1. The first gap from the bottom is where the chain is broken.
+  const chain = currencies.map((c, i) => ({
+    currency: c,
+    index: i,
+    milestone: Number((state.conceptMilestones || {})[c]) || 0,
+    earnedLog: lg((state.totalEarnedCurrencies || {})[c]),
+    conceptsLog: lg((state.concepts || {})[c]),
+  }));
+  // A currency this universe won't pay can never reach Milestone 1, which cuts the chain there:
+  // links above it feed nothing down to Graphite, and so nothing to QE.
+  const deadLink = chain.find((c) => c.index > 0 && c.milestone === 0
+    && !(effectWorksIn(universe, `reward:${c.currency}`) && effectWorksIn(universe, `concept:${c.currency}`))) || null;
+  const cut = deadLink ? deadLink.index : Infinity;
+  const highestActive = chain.reduce((h, c) => (c.milestone > 0 || c.conceptsLog > 0 ? c.index : h), -1);
+  const gap = chain.find((c) => c.index > 0 && c.index < cut && c.index <= highestActive + 1 && c.milestone === 0 && c.earnedLog > -Infinity) || null;
+  const claimable = chain.filter((c) => thresholds[c.milestone] !== undefined && c.earnedLog >= thresholds[c.milestone] - 1e-9
+    && effectWorksIn(universe, `concept:${c.currency}`));
+
+  const fights = (state.availableSketches || [])
+    .filter((id) => info.has(id) && !hidden.has(id) && (victories[id] || 0) < maxVictories)
+    .map((id) => {
+      const s = info.get(id);
+      // Only currencies this universe actually pays.
+      const rewards = (s.rewards || []).filter((r) => effectWorksIn(universe, `reward:${r.currency}`));
+      return { id, name: s.name, rarity: s.rarity, wins: victories[id] || 0, rewards, ...estimateFight(P, s, universe, ta) };
+    });
+
+  // For fights you can't win: the win rate with double ATK and HP, to tell "needs more stats"
+  // from "needs a specific counter".
+  const P2 = { ...P, attack: (P.attack || 0) * 2, maxHp: (P.maxHp || 0) * 2 };
+  for (const f of fights) if (f.verdict === 'lose') f.boosted = estimateFight(P2, info.get(f.id), universe, ta).winRate;
+  const quintessenceLog = lg(state.quintessence);
+  const pendingLog = lg(state.pendingQuintessence);
+  const lifetimeLog = lg(state.totalQuintessenceGained);
+  const redrawCount = Number(state.redrawCount) || 0;
+  const eff = mv.resolvedEffects || mv.permanentEffects || {};
+  const softcapBaseLog = redrawCount === 0 ? Math.log10(1000 + (Number(eff.firstSoftcapAndRedrawQuintessenceBonus) || 0)) : lifetimeLog;
+  const runMinutes = ((Number(state.activeTime) || 0) + (Number(state.offlineTime) || 0)) / 60;
+  const skillDiscount = Number(((mv.resolvedEffects || mv.permanentEffects) || {}).skillCostMultiplier) || 0;
+  // Equipped brush effects multiply (the game's brush code).
+  const col = mv.collectibles || {};
+  const equippedEffects = {};
+  for (const br of (col.brushes || []).filter((x) => (col.equipped || []).includes(x.id))) {
+    for (const [k, v] of Object.entries(br.effects || {})) equippedEffects[k] = (equippedEffects[k] || 1) * (Number(v) || 1);
+  }
+
+  return {
+    state, data, now, fund, mv, universe, universes, currencies, thresholds, P, ta, maxVictories,
+    victories, hidden, info, skillById, chain, gap, claimable, fights, deadLink, cut, eff, runMinutes, softcapN: softcapN(universe),
+    quintessenceLog, pendingLog, lifetimeLog, redrawCount, softcapBaseLog, skillDiscount, equippedEffects,
+    target: gap ? gap.currency : null,
+    doubling: doublingMinutes(history, redrawCount, pendingLog, now),
+    codes: secretCodeStatus(state, data, now),
+  };
+}
+
+// Sort order for fights you can't win yet: highest simulated win rate, then longest survival.
+const survival = (f) => (f.ttd === Infinity ? 1e9 : f.ttd);
+// `boosted` is the win rate with double ATK and HP (set in buildContext for fights you lose).
+const nearerFirst = (a, b) => (b.winRate - a.winRate) || ((b.boosted || 0) - (a.boosted || 0)) || (survival(b) - survival(a));
+
+const paysCurrency = (f, c) => c && f.rewards.some((r) => r.currency === c && r.amount > 0);
+const rewardText = (f) => f.rewards.map((r) => r.currency).join(', ') || 'stats only';
+
+function bestBoosterTarget(ctx) {
+  const fresh = ctx.fights.filter((f) => f.wins === 0 && f.verdict === 'win');
+  const pick = fresh.find((f) => paysCurrency(f, ctx.target)) || fresh[0];
+  return pick || null;
+}
+
+// ---------- progress checks for "Do now" ----------
+
+const DEATH_WINDOW_MS = 15 * 60000;
+const DEATH_REPEATS = 3;      // deaths to one sketch inside the window before it is called out
+const STALL_MINUTES = 5;      // no wins for this long counts as stalled
+const SLOW_DOUBLING_MIN = 10; // players' cue for "slowing down"
+const BASIC_STATS = new Set(['maxHp', 'attack', 'attackSpeed', 'minDamage', 'maxDamage', 'immunities', 'vulnerability']);
+
+// The milestone to aim at: the broken link of the Concept chain, else the nearest unclaimed one
+// within about 100×.
+function milestoneGoal(ctx) {
+  const open = (c) => ctx.thresholds[c.milestone] !== undefined && !ctx.claimable.includes(c);
+  if (ctx.gap) return open(ctx.gap) ? ctx.gap : null;
+  const near = ctx.chain.filter((c) => open(c) && c.earnedLog > -Infinity)
+    .map((c) => ({ c, left: ctx.thresholds[c.milestone] - c.earnedLog }))
+    .filter((x) => x.left <= 2).sort((a, b) => a.left - b.left)[0];
+  return near ? near.c : null;
+}
+
+// The sketch to farm for that milestone: most of the currency per second of fighting, counting
+// how far repeat wins have already decayed.
+function milestoneTarget(ctx) {
+  const goal = milestoneGoal(ctx);
+  if (!goal) return null;
+  const cur = goal.currency;
+  const decay = Number(ctx.fund.rewardDecay) || 0;
+  const amount = (f) => (f.rewards.find((r) => r.currency === cur) || {}).amount || 0;
+  const rate = (f) => amount(f) / (1 + f.wins * decay) / Math.max(1, f.ttk);
+  const payers = ctx.fights.filter((f) => amount(f) > 0);
+  const beatable = payers.filter((f) => f.verdict === 'win' || f.verdict === 'slow').sort((a, b) => rate(b) - rate(a));
+  const nearest = payers.filter((f) => f.verdict === 'close' || f.verdict === 'lose').sort(nearerFirst)[0] || null;
+  const need = ctx.thresholds[goal.milestone];
+  const left = Math.pow(10, need - goal.earnedLog);
+  return { goal, cur, best: beatable[0] || null, second: beatable[1] || null, nearest,
+    proven: beatable.find((f) => f.wins > 0) || null,
+    progress: `${cur} earned this Redraw: ${fmtLog(goal.earnedLog)} of ${fmtLog(need)}${Number.isFinite(left) ? ` (${left < 10 ? left.toFixed(1) : Math.round(left)}× to go)` : ''}.` };
+}
+
+// "At the current rate (generators included) about X to go", or a note that it isn't growing.
+function etaText(ctx, cur, targetLog) {
+  const eta = etaMinutes(ctx, cur, targetLog);
+  if (eta === null) return 'Generators count toward milestones too.';
+  if (eta === Infinity) return `${cur} is not growing right now.`;
+  return `At the current rate (generators included) that takes about ${fmtSecs(eta * 60)}.`;
+}
+
+function milestoneTargetItem(ctx) {
+  const t = milestoneTarget(ctx);
+  if (!t) return null;
+  const label = `${t.cur} Milestone ${t.goal.milestone + 1}`;
+  if (!t.best) {
+    return { kind: 'tip', text: `No sketch you can beat pays ${t.cur} yet (${label}).`,
+      sub: `${t.nearest ? `Nearest: ${t.nearest.name} (${t.nearest.verdict === 'close' ? `wins ${Math.round(t.nearest.winRate * 100)}%` : 'not winnable yet'}). ` : `Nothing in this Redraw pays ${t.cur}. `}${t.progress} ${etaText(ctx, t.cur, ctx.thresholds[t.goal.milestone])}` };
+  }
+  const f = t.best;
+  const limit = Number(ctx.state.reviewAuditLimit) || 0;
+  const audit = ctx.state.reviewAuditUnlocked && limit && f.wins >= limit
+    ? ` Portfolio Review stops at your Review Audit of ${limit}, so raise it or fight ${f.name} by hand.` : '';
+  if (f.wins === 0) {
+    // Never beaten this Redraw: the estimate is all there is, and it ignores most special stats.
+    const tricks = Object.keys((ctx.info.get(f.id) || {}).stats || {}).filter((k) => !BASIC_STATS.has(k)).map(camelWords);
+    return { kind: 'do', text: `Try ${f.name} for ${label}.`,
+      sub: `It would pay the most ${t.cur} per second, but you have not beaten it this Redraw. The estimate says a likely win (~${fmtSecs(f.ttk)} a fight)${tricks.length ? `, though it does not model its ${tricks.slice(0, 4).join(', ')}` : ''}. ${t.proven ? `If it goes badly, farm ${t.proven.name} instead (${t.proven.wins}/${ctx.maxVictories} wins). ` : ''}${t.progress}${t.nearest ? ` ${t.nearest.name} pays ${t.cur} too once you can beat it.` : ''}` };
+  }
+  return { kind: 'do', text: `Target ${f.name} for ${label}.`,
+    sub: `It pays the most ${t.cur} per second of the sketches you can beat (${f.wins}/${ctx.maxVictories} wins, ~${fmtSecs(f.ttk)} a fight). ${t.progress}${audit}${t.second ? ` Next best: ${t.second.name}.` : ''}${t.nearest ? ` ${t.nearest.name} pays ${t.cur} too once you can beat it.` : ''}` };
+}
+
+// Sketches that killed the player several times in the last few minutes.
+function deathItems(ctx) {
+  const tally = new Map();
+  for (const d of ctx.deaths) {
+    const e = tally.get(d.id) || { n: 0, first: d.t };
+    e.n += d.n; e.first = Math.min(e.first, d.t);
+    tally.set(d.id, e);
+  }
+  const items = [];
+  for (const [id, e] of [...tally].sort((a, b) => b[1].n - a[1].n)) {
+    if (e.n < DEATH_REPEATS || items.length >= 2) continue;
+    const s = ctx.info.get(id);
+    if (!s) continue;
+    const wins = ctx.victories[id] || 0;
+    const est = estimateFight(ctx.P, s, ctx.universe, ctx.ta);
+    const tricks = Object.keys(s.stats || {}).filter((k) => !BASIC_STATS.has(k)).map(camelWords);
+    const parts = [];
+    const pct = Math.round(est.winRate * 100);
+    if (est.winRate === 0) parts.push(`Simulated: you win 0% of fights${est.ttd !== Infinity ? ` and die in ~${fmtSecs(est.ttd)}` : ' (neither side dies within 5 min)'}.`);
+    else parts.push(`Simulated: you win about ${pct}% of fights${est.verdict === 'win' ? ', so you may be unlucky or something the simulator skips is deciding it' : ''}.`);
+    if (tricks.length) parts.push(`It has ${tricks.slice(0, 5).join(', ')}.`);
+    parts.push(`${ctx.state.portfolioPriorityUnlocked ? 'Hide it or drop its priority' : 'Hide it'} so ${ctx.state.autoChallengeActive ? 'Auto-Challenge' : 'you'} stop${ctx.state.autoChallengeActive ? 's' : ''} losing time to it, and come back after more wins elsewhere.`);
+    if (ctx.state.showdownUnlocked && typeof ctx.state.showdownCooldownStart !== 'number') parts.push('Showdown is ready: this is a good use for it.');
+    const t = milestoneTarget(ctx);
+    if (t && (s.rewards || []).some((r) => r.currency === t.cur && r.amount > 0)) parts.push(`It pays ${t.cur}, so it is worth coming back to.`);
+    const mins = Math.max(1, Math.round((ctx.now - e.first) / 60000));
+    items.push({ kind: 'do', text: `You keep dying to ${s.name}: ${e.n} deaths in the last ${mins} min${wins ? ` (${wins} wins so far)` : ''}.`, sub: parts.join(' ') });
+  }
+  return items;
+}
+
+// Minutes since the last win in this Redraw, as far back as the readings go (null if unknown
+// or if wins are still coming).
+function minutesWithoutWin(ctx) {
+  const wins = Number(ctx.state.redrawVictories);
+  if (!Number.isFinite(wins)) return null;
+  let since = null;
+  for (let i = ctx.history.length - 1; i >= 0; i--) {
+    const h = ctx.history[i];
+    if (h.redrawCount !== ctx.redrawCount || h.victories !== wins) break;
+    since = h.t;
+  }
+  const mins = since === null ? 0 : (ctx.now - since) / 60000;
+  return mins >= STALL_MINUTES ? mins : null;
+}
+
+function slowdownItem(ctx, redrawNow) {
+  if (redrawNow && minutesWithoutWin(ctx) === null) return null; // the Redraw item already says it
+  // Waiting with nothing left to beat or claim (fights maxed or out of reach) is not slowing down.
+  if (!ctx.claimable.length && !ctx.fights.some((f) => f.verdict !== 'lose')) return null;
+  const divisor = Boolean(((ctx.universe || {}).constraints || {}).quintessenceRedrawMinutesDivisor);
+  const stalled = minutesWithoutWin(ctx);
+  const growth = divisor ? null : qeGrowth(ctx);
+  const slow = Boolean(growth && growth.ratio < 1);
+  if (!slow && stalled === null) return null;
+  const limit = Number(ctx.state.reviewAuditLimit) || 0;
+  const beatable = ctx.fights.filter((f) => f.verdict === 'win');
+  const steps = [];
+  if (ctx.claimable.length) steps.push('claim the milestone above');
+  if (stalled !== null && ctx.state.reviewAuditUnlocked && limit && beatable.length && beatable.every((f) => f.wins >= limit)) {
+    steps.push(`raise Review Audit above ${limit} (every sketch you can beat has reached it)`);
+  }
+  const t = milestoneTarget(ctx);
+  if (t && t.best) steps.push(`farm ${t.best.name} for ${t.cur} Milestone ${t.goal.milestone + 1}`);
+  const skips = Math.floor(Number(ctx.state.timeSkipCharges) || 0);
+  if (ctx.fund.timeSkipsUnlocked && skips >= 1) steps.push(`use a Temporal Skip (${skips} stored)`);
+  const next = ctx.fights.filter((f) => f.verdict === 'close' || (f.verdict === 'lose' && f.boosted >= 0.5)).sort(nearerFirst)[0];
+  if (next) steps.push(`work toward ${next.name}, the nearest sketch you can't beat yet`);
+  const hold = redrawAdvice(ctx).hold;
+  const last = redrawNow || hold ? '' : ' If none of that moves it and you are playing actively, a Redraw is next; going AFK, leave it running.';
+  const what = [slow ? 'this run now grows QE slower than its average' : '',
+    stalled !== null ? `no wins for ${Math.round(stalled)} min` : ''].filter(Boolean).join(' and ');
+  return { kind: 'do', text: `You're slowing down: ${what}.`,
+    sub: `${steps.length ? `In order: ${steps.join('; ')}.` : 'Nothing left to unlock in this Redraw.'}${last}` };
+}
+
+// ---------- sections ----------
+
+function doNow(ctx) {
+  const { state, fund } = ctx;
+  const items = [];
+  for (const c of ctx.claimable) {
+    items.push({ kind: 'do', text: `Claim ${c.currency} Milestone ${c.milestone + 1} in the Conceptual Synthesizer.`,
+      sub: state.conceptualBridgeUnlocked ? 'Conceptual Bridge only re-applies milestones from earlier Redraws.' : 'Milestones are not applied until you click them.' });
+  }
+  items.push(...deathItems(ctx));
+  const toolItem = artistToolItem(ctx);
+  if (toolItem) items.push(toolItem);
+  const targetItem = milestoneTargetItem(ctx);
+  if (targetItem) items.push(targetItem);
+  const slowItem = slowdownItem(ctx, redrawAdvice(ctx).now);
+  if (slowItem) items.push(slowItem);
+  if (ctx.codes.now.length) {
+    const speed = ctx.codes.now.filter((c) => c.kind === 'battleSpeedup').reduce((s, c) => s + c.minutes, 0);
+    items.push({ kind: 'do', text: `Redeem ${ctx.codes.now.length} secret code${ctx.codes.now.length > 1 ? 's' : ''} in the game's Secret Codes window`,
+      sub: `${ctx.codes.now.map((c) => `${c.text} (${c.reward})`).join(' · ')}${speed ? `. Speedup from codes is added in full, not capped.` : ''}` });
+  }
+  for (const c of ctx.codes.later.filter((x) => x.action)) {
+    items.push({ kind: 'do', text: `Unlock code ${c.text} (${c.reward})`, sub: `It needs ${c.action}. Then redeem it in the Secret Codes window.` });
+  }
+  const brush = brushAdvice(ctx);
+  if (brush) items.push(brush);
+  const covered = coveredBrushItem(ctx);
+  if (covered) items.push(covered);
+  if (state.rewardBoosterUnlocked) {
+    const allowed = 1 + (Number(fund.rewardBoosterUses) || 0);
+    const used = (state.boostedSketchIds || []).length;
+    if (used < allowed) {
+      const t = bestBoosterTarget(ctx);
+      items.push({ kind: 'do', text: `Reward Booster unused (${allowed - used} left this Redraw).`,
+        sub: t ? `Put it on ${t.name} before its first win (pays ${rewardText(t)}). It boosts future wins by +${fund.rewardBoosterEffect || 50}%.`
+          : 'Use it on a sketch you can beat before its first win; it only boosts future wins.' });
+    }
+  }
+  const skips = Math.floor(Number(state.timeSkipCharges) || 0);
+  const maxSkips = Number(fund.maxTimeSkips) || 0;
+  if (fund.timeSkipsUnlocked && maxSkips && skips >= maxSkips) {
+    items.push({ kind: 'do', text: `Temporal Skips are full (${skips}/${maxSkips}); new charges are being wasted.`,
+      sub: `${ctx.gap ? `Best right after you claim ${ctx.gap.currency} Milestone 1, when the Concept chain is longest.` : 'Each skip runs the Concept chain forward; use them now.'} A skip also resets the Showdown and Meditation cooldowns, so use those first.` });
+  } else if (fund.timeSkipsUnlocked && skips >= 1) {
+    // useTimeSkip in the game clears both cooldown starts (patch v0.977x).
+    const left = (start, ms) => (typeof start === 'number' ? Math.max(0, start + ms - ctx.now) / 60000 : 0);
+    const sd = state.showdownUnlocked ? left(state.showdownCooldownStart, Math.max(0, 30 * 60000 - (Number(fund.showdownCooldownReduction) || 0) * 60000)) : 0;
+    const md = state.preBattleMeditationUnlocked ? left(state.meditationCooldownStart, (Number(fund.meditationCooldownMax) || 0) * 1000) : 0;
+    if (sd >= 10 && (md >= 10 || !state.preBattleMeditationUnlocked)) {
+      items.push({ kind: 'tip', text: `A Temporal Skip (${skips} stored) would reset Showdown${md >= 10 ? ' and Meditation' : ''} now.`,
+        sub: `Showdown has ${Math.ceil(sd)} min left${md >= 10 ? `, Meditation ${Math.ceil(md)} min` : ''}. The skip also runs ${Number(fund.timeSkipDurationMinutes) || 30} minutes of Generators and the Synthesizer.` });
+    }
+  }
+  const speedMax = (Number(fund.maxBattleSpeedup) || 0) * 60;
+  if (fund.battleSpeedupUnlocked && speedMax && (Number(state.battleSpeedupSeconds) || 0) >= speedMax - 1) {
+    items.push({ kind: 'tip', text: 'Battle Speedup is full; turn it on while farming so charge is not wasted.' });
+  }
+  if (state.reviewAuditUnlocked && ctx.maxVictories) {
+    // Wins on a sketch also pay its stat rewards, and those are what make the next sketch
+    // beatable. A low audit (5) left the player too weak for Six-Fingered Hand; 20 was enough.
+    const limit = Number(state.reviewAuditLimit) || 0;
+    const AUDIT_FLOOR = Math.min(20, ctx.maxVictories);
+    const decay = Number(fund.rewardDecay) || 0;
+    const paid = (wins) => { let s = 0; for (let k = 0; k < wins; k++) s += 1 / (1 + k * decay); return s; };
+    const blocked = ctx.fights.filter((f) => f.verdict === 'close' || f.verdict === 'lose');
+    const freshWins = ctx.fights.filter((f) => f.verdict === 'win' && f.wins < AUDIT_FLOOR);
+    const pinnacle = num((state.skillLevels || {})['fund-quintessence-max-victory']) > 0;
+    if (limit && limit < AUDIT_FLOOR && blocked.length) {
+      const share = Math.round(100 * paid(limit) / paid(AUDIT_FLOOR));
+      items.push({ kind: 'do', text: `Raise Review Audit from ${limit} to ${AUDIT_FLOOR} or more.`,
+        sub: `${blocked.length} visible sketch${blocked.length > 1 ? 'es are' : ' is'} not a safe win yet (nearest: ${[...blocked].sort(nearerFirst)[0].name}). Every win also pays a sketch's stat rewards, and ${limit} wins give only about ${share}% of what ${AUDIT_FLOOR} wins give, so a low audit leaves you too weak for the next sketches.` });
+    } else if (limit > AUDIT_FLOOR && freshWins.length && !blocked.length) {
+      items.push({ kind: 'tip', text: `Review Audit could come down from ${limit} to ${AUDIT_FLOOR}.`,
+        sub: `Nothing visible is blocking you, and ${freshWins.length} beatable sketch${freshWins.length > 1 ? 'es have' : ' has'} fewer than ${AUDIT_FLOOR} wins, so a quicker sweep reaches them sooner. Don't go lower: the stat rewards from those wins are what beat the next sketches. Raise it again if Portfolio Review starts losing.${pinnacle ? ' With Quintessence Pinnacle, max sketches early in a run instead: each one raises the QE gained after it, not what is already pending.' : ''}` });
+    } else if (limit < ctx.maxVictories && !freshWins.length && ctx.fights.some((f) => f.verdict === 'win')) {
+      items.push({ kind: 'tip', text: `Every beatable sketch has ${AUDIT_FLOOR}+ wins: raise Review Audit to ${ctx.maxVictories} to squeeze them.` });
+    }
+  }
+  const r = redrawAdvice(ctx);
+  if (r.now) items.push({ kind: 'do', text: r.headline, sub: r.sub });
+  if (state.popCritiqueUnlocked) {
+    // Each attempt wagers 10% of the current balance; c correct answers (of 5) return the wager
+    // ×(1 + c), and the profit counts as earned. Perfect runs chained on one currency add
+    // 0.5, 1.25 and 2.375 × the starting balance to "earned".
+    const left = POP_CRITIQUE_ATTEMPTS - (Number(state.popCritiqueAttemptsUsed) || 0);
+    const goal = ctx.gap || milestoneGoal(ctx);
+    if (left > 0 && goal) {
+      const need = ctx.thresholds[goal.milestone];
+      const shortLog = need + Math.log10(1 - Math.pow(10, Math.min(0, goal.earnedLog - need)));
+      const balLog = lg((state.currencies || {})[goal.currency]);
+      const k = [0.5, 1.25, 2.375].findIndex((x, i) => i < left && balLog + Math.log10(x) >= shortLog);
+      if (goal.earnedLog < need && k >= 0) {
+        items.push({ kind: 'tip', text: `Pop Critique could finish ${goal.currency} Milestone ${goal.milestone + 1}: ${k + 1} perfect run${k ? 's' : ''} on ${goal.currency}.`,
+          sub: `You are ${fmtLog(shortLog)} short and hold ${fmtLog(balLog)}. Each attempt wagers 10% of your balance and a perfect run returns it ×6. ${left} attempt${left > 1 ? 's' : ''} left this Redraw.` });
+      }
+    }
+  }
+  if (!items.length) items.push({ kind: 'ok', text: 'Nothing urgent. Keep farming the sketches in the Fight plan.' });
+  return items;
+}
+
+function milestones(ctx) {
+  const items = [];
+  const perks = new Set(ctx.mv.firstClearPerkIds || []);
+  const permanent = (cur) => cur === 'Graphite' || ((cur === 'Wax' || cur === 'Charcoal') && perks.has('preserve-wax-charcoal-milestones'));
+  if (ctx.gap) {
+    items.push({ kind: 'do', text: `Next target: ${ctx.gap.currency} Milestone 1.`,
+      sub: `It switches on the next link of the Concept chain (${ctx.gap.currency} Concepts feed ${ctx.currencies[ctx.gap.index - 1]} Concepts), which makes QE grow much faster through the run.` });
+  }
+  for (const c of ctx.chain) {
+    if (c.index >= ctx.cut) continue;
+    if (c.earnedLog === -Infinity && c.milestone === 0) continue;
+    const next = ctx.thresholds[c.milestone];
+    if (next === undefined) { items.push({ kind: 'ok', text: `${c.currency}: all milestones reached` }); continue; }
+    const frac = Math.max(0, Math.min(1, c.earnedLog === -Infinity ? 0 : (next < 6 ? Math.pow(10, c.earnedLog - next) : c.earnedLog / next)));
+    const ready = c.earnedLog >= next - 1e-9;
+    const gain = c.milestone === 0 ? 'switches this link on' : `×${fmtLog(milestoneStepLog(c.milestone + 1))} QE gain`;
+    const eta = ready ? null : etaMinutes(ctx, c.currency, next);
+    items.push({
+      kind: ready ? 'do' : (ctx.gap && c.currency === ctx.gap.currency ? 'focus' : 'meter'),
+      text: `${c.currency}  M${c.milestone} → M${c.milestone + 1}${permanent(c.currency) ? ' (permanent)' : ''}`,
+      sub: `${fmtLog(c.earnedLog)} / ${fmtLog(next)} earned this Redraw · ${gain}${ready ? ' · ready to claim' : eta === Infinity ? ' · not growing now' : eta ? ` · ~${fmtSecs(eta * 60)} at the current rate` : ''}${next >= 6 ? ' (bar on a log scale)' : ''}`,
+      bar: frac,
+    });
+  }
+  if (ctx.deadLink) {
+    const above = ctx.chain.filter((c) => c.index > ctx.cut && (c.milestone > 0 || c.earnedLog > -Infinity)).map((c) => c.currency);
+    items.push({ kind: 'skip', text: `The Concept chain stops at ${ctx.deadLink.currency} in this universe.`,
+      sub: `This universe pays no ${ctx.deadLink.currency}, so its Milestone 1 can't be reached${above.length ? `, and ${above.join(', ')} milestones add nothing to QE here. Their currencies are still useful for tools and the Artist` : ''}.` });
+  }
+  items.push({ kind: 'note', text: 'Milestones count all currency earned in this Redraw (battles and generators), so spending never sets you back. Each step from M2 multiplies QE: M2–M4 ×1000 each, M5–M7 ×1M each.' });
+  return items;
+}
+
+function redrawAdvice(ctx) {
+  const { pendingLog, softcapBaseLog } = ctx;
+  const n = ctx.softcapN;
+  const tier = softcapTier(pendingLog, softcapBaseLog);
+  const divLog = softcapDivisorLog(tier, n, Number(ctx.eff.softcapMilestonePenaltyReduction) || 0);
+  const capText = tier ? `Softcap tier ${tier}: QE gain ÷${fmtLog(divLog)}${n > 1 ? ` (each tier ÷${2 * n} in this universe, not ÷2)` : ''}.` : 'Not at the softcap yet.';
+  const c = (ctx.universe && ctx.universe.constraints) || {};
+  if (c.quintessenceRedrawMinutesDivisor) {
+    return { tier, now: false, headline: 'This universe divides Redraw QE by minutes in the Redraw.',
+      sub: 'Redraw once pending QE grows slower than the square of the run time, i.e. when doubling the run time no longer quadruples pending QE.' };
+  }
+  const perm = permanentMilestoneInReach(ctx);
+  const vs = perm ? redrawVsWait(ctx, perm) : null;
+  if (vs && vs.faster === 'fresh') {
+    return { tier, now: true, vs, headline: `Redraw now: a fresh run reaches ${perm.currency} Milestone ${perm.level} sooner (${fmtSecs(vs.freshSec)} vs ${fmtSecs(vs.waitSec)}).`,
+      sub: `Buy ${vs.buys.join(', ')} with the banked QE right after. ${capText}` };
+  }
+  if (perm) {
+    return { tier, now: false, hold: true, vs, headline: `Keep this Redraw going for ${perm.currency} Milestone ${perm.level} (~${fmtSecs(perm.eta * 60)} at the current rate).`,
+      sub: `It is permanent and multiplies QE gain ×${fmtLog(milestoneStepLog(perm.level))} for the rest of this universe, worth far more than a Redraw now. Leaving it running overnight or AFK is fine: generators and the Synthesizer keep going offline${ctx.fund.timeSkipsUnlocked && Number(ctx.state.timeSkipCharges) >= 1 ? `, and each Temporal Skip adds ${Number(ctx.fund.timeSkipDurationMinutes) || 30} minutes of their output at once` : ''}. ${capText}` };
+  }
+  const tool = artistTool(ctx);
+  if (tool && tool.haveLog < tool.costLog && (tool.payers.length || tool.growing || tool.unknown)) {
+    return { tier, now: false, hold: true, headline: "Don't Redraw before buying the Artist tool.",
+      sub: `A Redraw zeroes your ${tool.cur} (${fmtLog(tool.haveLog)} of ${fmtLog(tool.costLog)}); the unlock itself stays. ${capText}` };
+  }
+  const g = qeGrowth(ctx);
+  if (g && g.ratio < 1) {
+    return { tier, now: true, headline: 'Redraw now, if you are playing actively.',
+      sub: `This run adds to lifetime QE ${g.ratio > 0 ? `${(1 / g.ratio).toFixed(1)}× slower than` : 'nothing, against'} its own average, so a fresh run would grow it faster. Going AFK or to bed? Leave it running instead: it still adds QE. ${capText}` };
+  }
+  if (g) {
+    return { tier, now: false, headline: `Keep going: this run still grows lifetime QE ${g.ratio === Infinity ? 'fast' : `${g.ratio.toFixed(1)}× faster than its average`}.`,
+      sub: `Redraw once that falls below 1×. ${capText}` };
+  }
+  return { tier, now: false, headline: tier ? `Softcap tier ${tier}.` : 'Not at the softcap yet.',
+    sub: `${capText} Give the helper a few minutes of readings in this Redraw to judge the timing.` };
+}
+
+function redraw(ctx) {
+  const { state } = ctx;
+  const r = redrawAdvice(ctx);
+  const items = [];
+  const minutes = state.lastRedrawTime ? (ctx.now - state.lastRedrawTime) / 60000 : null;
+  items.push({ kind: r.now ? 'do' : 'tip', text: r.headline, sub: r.sub });
+  if (r.vs) items.push(redrawVsWaitItem(ctx, r.vs));
+  const divisorUniverse = Boolean(((ctx.universe || {}).constraints || {}).quintessenceRedrawMinutesDivisor);
+  if (ctx.doubling !== null && !divisorUniverse) {
+    const d = ctx.doubling;
+    items.push({ kind: 'note',
+      text: d === Infinity ? 'Pending QE is not growing right now.' : `Pending QE doubles every ${fmtSecs(d * 60)}.`,
+      sub: 'Doubling slows as a run goes on; the headline above compares this run\u2019s growth with its average instead of using a fixed time.' });
+  } else if (!r.now) {
+    items.push({ kind: 'note', text: 'About to go AFK or to bed? Don\'t Redraw first: a running Redraw keeps adding QE while you are away.' });
+  }
+  if (divisorUniverse) {
+    // The divisor is (activeTime + offlineTime) / 60; skips and Battle Speedup add to neither.
+    items.push({ kind: 'tip', text: 'Temporal Skips don\'t count toward the minutes divisor.',
+      sub: 'It only counts real active and offline time, so a skip (and Battle Speedup) adds QE without adding minutes. Spend skips inside a run here.' });
+  }
+  items.push({ kind: 'note', text: `Pending ${fmtLog(ctx.pendingLog)} · banked ${fmtLog(ctx.quintessenceLog)} · softcap starts at ${fmtLog(ctx.softcapBaseLog)}`,
+    sub: `${minutes !== null ? `${fmtSecs(minutes * 60)} into Redraw ${ctx.redrawCount + 1}. ` : ''}The softcap base is this universe's lifetime QE, so every push run raises the next ceiling.` });
+  if (!r.now && ctx.gap && ctx.pendingLog < ctx.softcapBaseLog) {
+    items.push({ kind: 'tip', text: `Don't Redraw before ${ctx.gap.currency} Milestone 1.`,
+      sub: 'Without that link of the Concept chain the run stays slow; earlier runs ending here is why lifetime QE grew little.' });
+  }
+  const perks = new Set(ctx.mv.firstClearPerkIds || []);
+  const cfg = state.autoRedrawConfig || {};
+  if (perks.has('auto-redraw')) {
+    if (!cfg.enabled || !cfg.softcapEnabled) items.push({ kind: 'tip', text: `Set Auto-Redraw to a softcap tier and turn it on${ctx.softcapN > 1 ? ` (tiers are ÷${2 * ctx.softcapN} each here, so pick a lower tier than at Home)` : ' (tier 10 is a common choice)'}.` });
+    else items.push({ kind: 'ok', text: `Auto-Redraw is on at softcap tier ${cfg.softcapTier}.` });
+  }
+  if (state.archiveTargetedRedrawUnlocked !== false) {
+    items.push({ kind: 'note', text: 'Right after a real Redraw, pending QE is 0, so Exploratory Redraws cost almost nothing: use them to fill Glossary rarity counts that unlock skills.' });
+  }
+  return items;
+}
+
+// Plain-language reasons a sketch beats you, from its scaled stats against yours.
+function blockers(ctx, f) {
+  const s = ctx.info.get(f.id);
+  if (!s) return [];
+  const E = scaleEnemy(s.stats || {}, ctx.universe);
+  const P = ctx.P;
+  const out = [];
+  const imm = new Set(Array.isArray(E.immunities) ? E.immunities : []);
+  const hit = (P.attack || 0) * ((P.minDamage || 75) + (P.maxDamage || 125)) / 200;
+  const wall = (E.armor || 0) - (imm.has('armorPen') ? 0 : (P.armorPen || 0));
+  if (wall > 0 && wall >= hit * 0.8) out.push(`its Armor (${fmt(E.armor)}) soaks ${wall >= hit ? 'all' : 'most'} of your ~${fmt(hit)} hits${imm.has('armorPen') ? ' and it ignores Armor Pen' : `; needs about ${fmt(wall - hit * 0.5)} more Armor Pen`} or damage over time (Poison, Plague, Curse)`);
+  if ((E.dodge || 0) >= 30 && (P.accuracy || 0) < 30) out.push(`it dodges ${Math.round(E.dodge)}% of your hits; Accuracy (yours ${fmt(P.accuracy || 0)}) turns dodges into ×1.5 hits`);
+  if ((E.parry || 0) >= 30 && (P.accuracy || 0) < 30) out.push(`it parries ${Math.round(E.parry)}% of your hits and reflects damage; Accuracy counters it`);
+  const perSec = (k) => ((E[k] || 0) / 100) * (1000 / Math.max(100, E.attackSpeed || 3000)) * ctx.ta;
+  if (perSec('poisonChance') >= 0.3) out.push(`its fast hits stack Poison (~${perSec('poisonChance').toFixed(1)}/s), each stack taking 0.1% of your max HP a second, so more HP does not help: kill it faster`);
+  if ((E.curseChance || 0) >= 50) out.push('its Curse hurts you by its ATK every time you attack');
+  if ((E.hypnotizeChance || 0) >= 50) out.push('Hypnotize makes you hit yourself with your own ATK');
+  if ((E.berserk || 100) > 150) out.push(`below 25% HP it hits ×${Math.round(E.berserk) / 100}: finish it fast`);
+  if ((E.execute || 100) > 150) out.push(`below 30% of your HP its hits do ×${Math.round(E.execute) / 100}`);
+  const eHit = (E.attack || 0) * ((E.maxDamage || 125) / 100) * Math.max(1, (E.critChance || 0) > 20 ? (E.critDmg || 150) / 100 : 1);
+  if (eHit >= (P.maxHp || 1) * 0.5) out.push(`its hits (up to ~${fmt(eHit)}) take half or more of your ${fmt(P.maxHp)} HP`);
+  if ((E.critChance || 0) >= 40 && (E.critDmg || 150) >= 300 && (P.glancingBlow || 0) < 30) out.push(`it crits ${Math.round(E.critChance)}% for ×${Math.round(E.critDmg) / 100}; Glancing Blow halves crits`);
+  return out;
+}
+
+function fightPlan(ctx) {
+  const { fights, target, maxVictories } = ctx;
+  if (!fights.length) return [{ kind: 'note', text: 'No sketches left under Max Victories (or none visible in the save yet).' }];
+  const rank = { win: 0, slow: 1, close: 2, lose: 3 };
+  const sorted = [...fights].sort((a, b) => rank[a.verdict] - rank[b.verdict]
+    || (paysCurrency(b, target) - paysCurrency(a, target))
+    || (a.wins - b.wins) || (a.ttk - b.ttk));
+  const items = [];
+  const farm = sorted.filter((f) => f.verdict === 'win');
+  const close = sorted.filter((f) => f.verdict === 'close' || f.verdict === 'slow');
+  const lose = sorted.filter((f) => f.verdict === 'lose');
+  if (target) items.push({ kind: 'note', text: `Sketches paying ${target} come first (your next milestone currency).` });
+  for (const f of farm.slice(0, 8)) {
+    items.push({ kind: paysCurrency(f, target) ? 'focus' : 'farm', text: `${f.name}  ${f.wins}/${maxVictories}`,
+      sub: `Wins ${Math.round(f.winRate * 100)}% in ~${fmtSecs(f.ttk)} · pays ${rewardText(f)}` });
+  }
+  if (farm.length > 8) items.push({ kind: 'note', text: `+${farm.length - 8} more beatable sketches.` });
+  for (const f of close.slice(0, 4)) {
+    items.push({ kind: 'risky', text: `${f.name}  ${f.wins}/${maxVictories}`,
+      sub: `${f.verdict === 'slow' ? `Winnable but slow (~${fmtSecs(f.ttk)})` : `Wins ${Math.round(f.winRate * 100)}% of fights`} · pays ${rewardText(f)}${f.verdict === 'close' ? ` · ${blockers(ctx, f).join('; ') || 'luck decides it'}` : ''}` });
+  }
+  if (lose.length) {
+    // Closest fights first: those are the next to become beatable.
+    const byChance = [...lose].sort(nearerFirst);
+    const names = byChance.slice(0, 12).map((f) => `${f.name}${f.vulnerable ? ' (vulnerable: boosted here)' : ''}`);
+    items.push({ kind: 'skip', text: `Can't win yet (${lose.length}): hide or skip`,
+      sub: `${names.join(', ')}${lose.length > 12 ? `, +${lose.length - 12} more` : ''}. Nearest to beatable first.` });
+    // What stops the nearest ones, and whether more HP or ATK would be enough.
+    for (const f of byChance.slice(0, 3)) {
+      const s = ctx.info.get(f.id);
+      const what = blockers(ctx, f);
+      const tries = [['ATK ×2', { attack: 2 }], ['HP ×2', { maxHp: 2 }], ['ATK and HP ×2', { attack: 2, maxHp: 2 }]].map(([label, m]) => {
+        const P2 = { ...ctx.P };
+        for (const [k, x] of Object.entries(m)) P2[k] = (P2[k] || 0) * x;
+        return [label, estimateFight(P2, s, ctx.universe, ctx.ta).winRate];
+      });
+      const good = tries.find(([, w]) => w >= 0.5);
+      items.push({ kind: 'locked', text: `${f.name}: ${what.length ? what[0] : 'out-fought on plain stats'}`,
+        sub: `${what.slice(1).join('; ')}${what.length > 1 ? '. ' : ''}${good ? `With ${good[0]} you would win about ${Math.round(good[1] * 100)}%.` : `Even ATK and HP ×2 wins only ${Math.round(tries[2][1] * 100)}%: it needs a specific counter, not raw stats.`} Pays ${rewardText(f)}.` });
+    }
+  }
+  items.push({ kind: 'note', text: 'Odds come from simulating the game’s combat 30–120 times with your stats. It skips a few rare stats (leap, remedy, wound, paralysis, surrealism, intercept), so check the combat log when a "likely" fight goes wrong.' });
+  return items;
+}
+
+// ---- Redraw vs wait, from the game's reward and generator rules ----
+// A battle win pays (amount × (1 + mult/100) × featMedal)^(1 + exponent), then flat multipliers
+// (brush, universe, booster ×1.5). Wins on one sketch decay: V wins pay the sum of 1/(1 + k × decay)
+// for k = 0..V-1. A scaling generator pays 0.01% of the currency's battle earnings per second, times
+// generatorMultiplier × <currency>GeneratorMultiplier × timeAcceleration. Flat multipliers are the
+// same in this run and a fresh one, so only the skill-driven parts are modelled.
+const SCALING_GENERATOR = { Graphite: 'graphitePlusUnlocked', Wax: 'waxOverdriveUnlocked', Charcoal: 'charcoalOverdriveUnlocked',
+  Coffee: 'coffeeGeneratorUnlocked', Ink: 'inkGeneratorUnlocked', Marker: 'markerGeneratorUnlocked', Acrylic: 'acrylicGeneratorUnlocked',
+  Spray: 'sprayGeneratorUnlocked', Photon: 'photonOverdriveUnlocked' };
+
+function decaySum(wins, decay) {
+  let t = 0;
+  for (let k = 0; k < wins; k++) t += 1 / (1 + k * decay);
+  return t;
+}
+
+// Battle earnings of `cur` from this run's beaten sketches, up to a constant factor.
+function battleModel(ctx, cur, m) {
+  const runWins = ctx.state.sketchRunVictories || {};
+  const boosted = new Set(ctx.state.boostedSketchIds || []);
+  const feat = Number(ctx.fund.featMedalMultiplier) > 1 ? Number(ctx.fund.featMedalMultiplier) : 1;
+  const rows = [];
+  for (const id of ctx.state.availableSketches || []) {
+    const s = ctx.info.get(id);
+    const w = num(runWins[id]);
+    const r = s && (s.rewards || []).find((x) => x.currency === cur && x.amount > 0);
+    if (!r || !w) continue;
+    const wins = w >= ctx.maxVictories ? m.maxVictories : w;
+    const v = Math.pow(r.amount * m.mult * feat, 1 + m.exp) * decaySum(wins, m.decay) * (boosted.has(id) ? 1.5 : 1);
+    rows.push({ id, name: s.name, v });
+  }
+  return { total: rows.reduce((a, x) => a + x.v, 0), rows };
+}
+
+// Skills that raise battle earnings of `cur`, bought greedily (best gain per QE) with the QE a
+// Redraw would bank. Returns the gain factor and what to buy.
+function freshRunSkills(ctx, cur) {
+  const k = curKey(cur);
+  const base = { mult: 1 + num(ctx.fund[`${k}RewardMultiplier`]) / 100, exp: num(ctx.fund[`${k}RewardExponent`]),
+    decay: Number(ctx.fund.rewardDecay) || 1, maxVictories: ctx.maxVictories };
+  const byName = (n) => (ctx.data.skills || []).find((s) => s.name === n);
+  const cands = [
+    [byName(`${cur} Mastery`), (m) => ({ ...m, mult: m.mult + 0.1 })],
+    [byName(`${cur} Resonance`), (m) => ({ ...m, exp: m.exp + 0.01 })],
+    [ctx.skillById.get('fund-1'), (m) => ({ ...m, decay: Math.max(0, m.decay - 0.01) })],
+    [ctx.skillById.get('fund-less-decay'), (m) => ({ ...m, decay: Math.max(0, m.decay - 0.001) })],
+    [ctx.skillById.get('fund-early-max-victories'), (m) => ({ ...m, maxVictories: m.maxVictories + 10 })],
+  ].filter(([s]) => s).map(([s, f]) => ({ s, f, st: skillState(ctx, s.id), bought: 0 }))
+    .filter((c) => c.st && !c.st.locked);
+  const budgetLog = addLog(ctx.quintessenceLog, ctx.pendingLog);
+  if (budgetLog === -Infinity) return null;
+  const b0 = battleModel(ctx, cur, base).total;
+  if (!(b0 > 0)) return null;
+  let m = base, cur0 = b0, left = 1; // QE left, as a fraction of the budget
+  for (let guard = 0; guard < 200; guard++) {
+    let best = null;
+    for (const c of cands) {
+      const lvl = c.st.level + c.bought;
+      if (c.s.maxLevel > 0 && lvl >= c.s.maxLevel) continue;
+      const cost = Math.pow(10, c.st.costLog + c.bought * c.s.costMultLog10 - budgetLog);
+      if (cost > left) continue;
+      const gain = battleModel(ctx, cur, c.f(m)).total / cur0;
+      const score = Math.log(gain) / cost;
+      if (gain > 1.0005 && (!best || score > best.score)) best = { c, cost, gain, score };
+    }
+    if (!best) break;
+    left -= best.cost;
+    best.c.bought++;
+    m = best.c.f(m);
+    cur0 *= best.gain;
+  }
+  const buys = cands.filter((c) => c.bought).map((c) => `${c.s.name}${c.bought > 1 ? ` ×${c.bought}` : ''}`);
+  const shares = battleModel(ctx, cur, base).rows.sort((a, b) => b.v - a.v).slice(0, 3).map((r) => `${r.name} ${Math.round((100 * r.v) / b0)}%`);
+  return { gain: cur0 / b0, buys, shares };
+}
+
+// Hours to a permanent milestone: keep this run vs Redraw now and buy the skills above.
+function redrawVsWait(ctx, perm) {
+  const cur = perm.currency;
+  if (!ctx.state[SCALING_GENERATOR[cur]]) return null;
+  const B = num((ctx.state.totalBattleEarnedCurrencies || {})[cur]);
+  const E = num((ctx.state.totalEarnedCurrencies || {})[cur]);
+  const target = Math.pow(10, ctx.thresholds[perm.level - 1]);
+  if (!(B > 0) || !(target > E)) return null;
+  const g = 1e-4 * (Number(ctx.fund.generatorMultiplier) || 1) * (Number(ctx.fund[`${curKey(cur)}GeneratorMultiplier`]) || 1) * ctx.ta;
+  const waitSec = perm.eta * 60;
+  // Run time before battle earnings were effectively complete, from how much the generator has made.
+  const runSec = ctx.state.lastRedrawTime ? (ctx.now - ctx.state.lastRedrawTime) / 1000 : ctx.runMinutes * 60;
+  const ramp = Math.max(0, runSec - Math.max(0, E - B) / (g * B));
+  const plan = freshRunSkills(ctx, cur);
+  if (!plan) return null;
+  const freshSec = ramp + Math.max(0, target / (plan.gain * B) - 1) / g;
+  return { cur, level: perm.level, waitSec, freshSec, ...plan, faster: freshSec < waitSec * 0.9 ? 'fresh' : 'wait' };
+}
+
+function redrawVsWaitItem(ctx, r) {
+  if (!r) return null;
+  const skips = Math.floor(Number(ctx.state.timeSkipCharges) || 0);
+  // A skip adds the generators' current per-second output × its duration (Time Acceleration is
+  // already in that rate, so it does not lengthen the skip).
+  const skipSec = skips * (Number(ctx.fund.timeSkipDurationMinutes) || 30) * 60;
+  const both = skips && ctx.fund.timeSkipsUnlocked ? ` Your ${skips} Temporal Skip${skips > 1 ? 's' : ''} cut ${fmtSecs(skipSec)} from either (${fmtSecs(Math.max(0, r.waitSec - skipSec))} vs ${fmtSecs(Math.max(0, r.freshSec - skipSec))}).` : '';
+  const buy = r.buys.length ? `buying ${r.buys.join(', ')} with the Redraw's QE (${r.cur} battle earnings ×${r.gain.toFixed(2)})` : `no ${r.cur} skill is affordable with the Redraw's QE`;
+  return { kind: r.faster === 'fresh' ? 'do' : 'note',
+    text: `Redraw vs wait for ${r.cur} Milestone ${r.level}: ${r.faster === 'fresh' ? 'a fresh Redraw' : 'waiting'} is faster (${fmtSecs(r.waitSec)} waiting, ${fmtSecs(r.freshSec)} fresh).`,
+    sub: `Fresh run: ${buy}, drawing the same sketches and re-beating them as fast as this run. Most ${r.cur} came from ${r.shares.join(', ')}; a run without them is slower. Brush, booster and universe multipliers count the same both ways. The ${r.cur} Generator makes 0.01%/s of battle ${r.cur}, so the rate stays flat once your fights are maxed.${both}` };
+}
+
+// ---- ATK and HP nodes vs what the nearest unbeaten sketches need ----
+const STAT_NODE_RE = /^\+(\d+(?:\.\d+)?)% (HP|ATK)$/;
+
+function statNodeCheck(ctx) {
+  const nodes = (ctx.data.skills || []).map((s) => {
+    const m = STAT_NODE_RE.exec(s.description || '');
+    return m ? { s, pct: Number(m[1]), stat: m[2] === 'HP' ? 'maxHp' : 'attack', st: skillState(ctx, s.id), bought: 0 } : null;
+  }).filter((x) => x && x.st && !x.st.locked && !x.st.maxed);
+  if (!nodes.length) return null;
+  const pct = { maxHp: 0, attack: 0 };
+  for (const n of nodes) pct[n.stat] += n.st.level * n.pct;
+  const add = { maxHp: 0, attack: 0 };
+  const budgetLog = addLog(ctx.quintessenceLog, ctx.pendingLog);
+  let left = 1;
+  for (let guard = 0; guard < 200; guard++) {
+    let best = null;
+    for (const n of nodes) {
+      if (n.s.maxLevel > 0 && n.st.level + n.bought >= n.s.maxLevel) continue;
+      const cost = Math.pow(10, n.st.costLog + n.bought * n.s.costMultLog10 - budgetLog);
+      if (cost <= left && (!best || cost < best.cost)) best = { n, cost };
+    }
+    if (!best) break;
+    left -= best.cost;
+    best.n.bought++;
+    add[best.n.stat] += best.n.pct;
+  }
+  const x = (k) => (100 + pct[k] + add[k]) / (100 + pct[k]);
+  const atkX = x('attack'), hpX = x('maxHp');
+  const lose = ctx.fights.filter((f) => f.verdict === 'lose').sort(nearerFirst).slice(0, 3);
+  if (!lose.length) return { atkX, hpX, lose: [] };
+  const sim = (f, a, h) => estimateFight({ ...ctx.P, attack: (ctx.P.attack || 0) * a, maxHp: (ctx.P.maxHp || 0) * h }, ctx.info.get(f.id), ctx.universe, ctx.ta).winRate;
+  const LADDER = [1.25, 1.5, 2, 3, 5, 10, 30, 100];
+  const rows = lose.map((f) => ({ f, unlocks: sim(f, atkX, hpX) >= 0.5, need: LADDER.find((k) => sim(f, k, k) >= 0.9) || null }));
+  return { atkX, hpX, rows, buys: nodes.filter((n) => n.bought).map((n) => `${n.s.name}${n.bought > 1 ? ` ×${n.bought}` : ''}`) };
+}
+
+function statNodeItem(ctx) {
+  const c = statNodeCheck(ctx);
+  if (!c || !c.rows || !c.rows.length) return null;
+  const gain = `ATK ×${c.atkX.toFixed(2)}, HP ×${c.hpX.toFixed(2)}`;
+  const opened = c.rows.filter((r) => r.unlocks);
+  if (opened.length) {
+    return { kind: 'do', text: `ATK and HP nodes first: ${c.buys.join(', ')} would make ${opened.map((r) => r.f.name).join(', ')} beatable.`,
+      sub: `A Redraw's QE buys about ${gain}. New sketches mean new rewards and Glossary progress.` };
+  }
+  const near = c.rows.map((r) => `${r.f.name} ${r.need ? `×${r.need}` : 'more than ×100'}`).join(', ');
+  return { kind: 'skip', text: `ATK and HP nodes won't open new sketches here yet (a Redraw buys ${gain}).`,
+    sub: `The nearest unbeaten sketches need ATK and HP both about: ${near}. Each node level costs 60–1000× the last, so put QE into rewards and QE instead, and look for counters (see Fight plan). In a new universe sketches start closer to your power, and stat nodes come first again.` };
+}
+
+// Whether a currency's rewards still matter in this universe beyond Shop stats.
+function currencyPurpose(ctx, cur) {
+  const tool = artistTool(ctx);
+  if (tool && tool.cur === cur && tool.haveLog < tool.costLog) return `${cur} pays for this universe's Artist tool`;
+  const c = ctx.chain.find((x) => x.currency === cur);
+  if (!c || c.index >= ctx.cut) return null;
+  const perm = permanentMilestoneInReach(ctx);
+  // Holding the run for this milestone means it is done by the next Redraw (unless a Redraw now is faster).
+  const vs = perm && perm.currency === cur ? redrawVsWait(ctx, perm) : null;
+  const level = c.milestone + (perm && perm.currency === cur && !(vs && vs.faster === 'fresh') ? 1 : 0);
+  const thr = ctx.thresholds[level];
+  if (thr === undefined) return null;
+  // A milestone counts if this run's earning rate reaches it within PERMANENT_WAIT_MIN.
+  if (c.earnedLog >= thr) return null;
+  const gen = generatorPerMin(ctx, cur);
+  const measured = earnedRateLog(ctx, cur);
+  const perMin = Math.max(gen, measured === null || measured === -Infinity ? 0 : Math.pow(10, measured));
+  if (!(perMin > 0)) return null;
+  const minutes = (Math.pow(10, thr) - Math.pow(10, c.earnedLog)) / perMin;
+  if (minutes > PERMANENT_WAIT_MIN) return null;
+  return `${cur} Milestone ${level + 1} is about ${fmtSecs(minutes * 60)} away at the current rate`;
+}
+
+const SKILL_PLAN = [
+  { id: 'fund-1', why: (ctx) => `−0.01 Decay Factor (now ${num(ctx.fund.rewardDecay).toFixed(3)}): the k-th win on a sketch pays 1/(1 + k × decay).` },
+  { resonance: true }, // reward skills for the currencies that matter in this universe, cheapest first
+  { id: 'fund-less-decay', cap: 1, why: 'Buy one level only: it is the gate to Quintessence Pinnacle.' },
+  { id: 'fund-quintessence-max-victory', why: 'Multiplies QE per maxed sketch.', pinnacle: true },
+  { id: 'fund-early-max-victories', why: '+10 Max Victories: more full-value wins per sketch.' },
+  { id: 'fund-buy-all', why: 'Buys the whole tree at once.', preserveNote: true },
+  { id: 'stats-armor-pen', why: 'Flat Armor Pen for armored sketches; cheap ×2 levels.' },
+];
+
+function skillState(ctx, id) {
+  const s = ctx.skillById.get(id);
+  if (!s || s.baseCostLog10 === null || s.costMultLog10 === null) return null;
+  const levels = ctx.state.skillLevels || {};
+  const level = num(levels[id]);
+  const costLog = s.baseCostLog10 + level * s.costMultLog10 - Math.log10(1 + ctx.skillDiscount);
+  let locked = null;
+  if (s.parentId && !(num(levels[s.parentId]) > 0)) {
+    const p = ctx.skillById.get(s.parentId);
+    locked = `needs ${p ? p.name : s.parentId}`;
+  } else if (s.rarityLock) {
+    const have = Number((ctx.state.glossaryRarityCounts || {})[s.rarityLock.rarity]) || 0;
+    if (have < s.rarityLock.count) locked = `needs ${s.rarityLock.count} ${s.rarityLock.rarity} in Glossary (have ${have})`;
+  }
+  if (!locked && s.sketchLockId && !(ctx.state.glossaryUnlocks || []).includes(s.sketchLockId)) {
+    const sk = ctx.info.get(s.sketchLockId);
+    locked = `needs ${sk ? sk.name : s.sketchLockId} in Glossary`;
+  }
+  return { skill: s, level, costLog, maxed: s.maxLevel > 0 && level >= s.maxLevel, locked };
+}
+
+function skills(ctx) {
+  const items = [];
+  const bank = ctx.quintessenceLog;
+  const afterRedraw = addLog(bank, ctx.pendingLog);
+  const preserved = new Set((ctx.universe && ctx.universe.preservedSkills) || []);
+  let shown = 0;
+  // Reward skills (Resonance: +0.01 exponent, about ×reward^0.01 a level; Mastery: +10%) only for
+  // currencies this universe pays that still have a job here: the Artist tool, or a milestone
+  // within reach. Others only buy Shop stats.
+  const stat = statNodeItem(ctx);
+  if (stat) items.push(stat);
+  const idle = [];
+  const resonances = ctx.currencies
+    .filter((c) => effectWorksIn(ctx.universe, `reward:${c}`))
+    .flatMap((c) => {
+      const purpose = currencyPurpose(ctx, c);
+      const list = [[`${c} Resonance`, `${c} reward exponent (now +${num(ctx.fund[`${curKey(c)}RewardExponent`]).toFixed(2)}); exponents beat multipliers`],
+        [`${c} Mastery`, `+10% ${c} rewards (now +${num(ctx.fund[`${curKey(c)}RewardMultiplier`])}%)`]]
+        .map(([n, why]) => ({ skill: (ctx.data.skills || []).find((x) => x.name === n), why }))
+        .filter((x) => x.skill)
+        .map((x) => ({ id: x.skill.id, why: `${x.why}. ${purpose || ''}`.trim(), st: skillState(ctx, x.skill.id) }))
+        .filter((x) => x.st && !x.st.maxed);
+      if (!purpose) { if (list.length && ctx.chain.some((x) => x.currency === c && x.milestone > 0)) idle.push(c); return []; }
+      return list;
+    })
+    .sort((a, b) => a.st.costLog - b.st.costLog);
+  const plans = SKILL_PLAN.flatMap((p) => (p.resonance ? resonances : [p]));
+  for (const plan of plans) {
+    const st = skillState(ctx, plan.id);
+    if (!st || st.maxed || (plan.cap && st.level >= plan.cap)) continue;
+    if (plan.cheapOnly && st.costLog > afterRedraw - 1) continue;
+    let when, kind;
+    if (st.locked) { when = `Locked: ${st.locked}`; kind = 'locked'; }
+    else if (st.costLog <= bank) { when = 'Affordable now'; kind = 'do'; }
+    else if (st.costLog <= afterRedraw) { when = 'Affordable after a Redraw'; kind = 'focus'; }
+    else { when = 'Later'; kind = 'meter'; }
+    let why = typeof plan.why === 'function' ? plan.why(ctx) : plan.why;
+    if (plan.pinnacle) {
+      const maxed = Number(ctx.state.maxedSketchesThisRedraw) || 0;
+      why += ` With ${maxed} maxed sketches: ×${Math.pow(1 + (ctx.maxVictories + 100) / 1e4, maxed).toFixed(2)}.`;
+    }
+    if (plan.preserveNote && preserved.has(plan.id)) why += ' Clearing this universe keeps it through reincarnation, so own it before you leave.';
+    items.push({ kind, text: `${st.skill.name}  (lv ${st.level} → ${st.level + 1})`, sub: `${fmtLog(st.costLog)} QE · ${when}. ${why}` });
+    if (++shown >= 8) break;
+  }
+  if (idle.length) {
+    items.push({ kind: 'skip', text: `Skip ${idle.join(', ')} Mastery and Resonance for now`,
+      sub: `None of ${idle.length > 1 ? 'them reaches its' : 'it reaches its'} next milestone within ${PERMANENT_WAIT_MIN / 60} h at this run's rate (or the Concept chain is cut below ${idle.length > 1 ? 'them' : 'it'}), and ${idle.length > 1 ? 'they don’t' : 'it doesn’t'} pay for the Artist tool, so extra rewards only buy Shop stats.` });
+  }
+  items.push({ kind: 'skip', text: 'Usually not worth it',
+    sub: 'Essence Refinement (+10% QE stacks onto a large bonus you already have), Concept Refinement skills (+1% each, ×4 cost), Shop cost cuts, extra Less Decay Please levels, second levels of reward multipliers.' });
+  return items;
+}
+
+const CHANCE_STATS = new Set(['critChance', 'dodge', 'parry', 'counter', 'glancingBlow', 'blockChance', 'accuracy', 'lifesteal', 'execute']);
+const NEEDS = { critDmg: ['critChance', 10, 'crit chance'], parryDmg: ['parry', 0.01, 'parry'], blockAmount: ['blockChance', 1, 'block chance'] };
+
+function shop(ctx) {
+  const { state, P } = ctx;
+  const enabled = state.autoBuyEnabled || {};
+  const keep = [], none = [], tiny = [], needs = [];
+  for (const u of ctx.data.shopUpgrades || []) {
+    if (!enabled[u.id]) continue;
+    const level = Number((state.shopLevels || {})[u.id]) || 0;
+    const value = P[u.stat] || 0;
+    const label = `${camelWords(u.stat)} (${u.currency})`;
+    const need = NEEDS[u.stat];
+    if (!effectWorksIn(ctx.universe, `reward:${u.currency}`)) continue; // can't be bought here anyway
+    if (u.stat === 'maxHp' || u.stat === 'attack') { keep.push(label); continue; }
+    if (need && (P[need[0]] || 0) < need[1]) { needs.push(`${label}: ${need[2]} is ${fmt(P[need[0]] || 0)}`); continue; }
+    if (value <= 0) { none.push(label); continue; }
+    const gain = value * u.perLevel / (1 + u.perLevel * level);
+    if ((CHANCE_STATS.has(u.stat) && gain < 0.25) || (u.stat === 'armor' && gain < 1)) tiny.push(`${label} +${gain.toFixed(2)}`);
+    else keep.push(label);
+  }
+  const items = [];
+  if (none.length + tiny.length + needs.length) {
+    items.push({ kind: 'do', text: `Turn auto-buy off for ${none.length + tiny.length + needs.length} upgrades`,
+      sub: 'They spend currency on stats that barely change your fights:' });
+  }
+  if (none.length) items.push({ kind: 'skip', text: "Stats you don't have", sub: none.join(', ') });
+  if (tiny.length) items.push({ kind: 'skip', text: 'Next level adds almost nothing', sub: tiny.join(', ') });
+  if (needs.length) items.push({ kind: 'skip', text: 'Need another stat first', sub: needs.join(', ') });
+  if (keep.length) items.push({ kind: 'ok', text: 'Keep auto-buy on', sub: keep.join(', ') });
+  items.push({ kind: 'note', text: 'Shop upgrades multiply a stat you already have, so they are only worth it on stats you have a lot of. HP and ATK come first; tools beat stat upgrades.' });
+  return items;
+}
+
+const CONSTRAINT_TEXT = {
+  glossaryMultiplierDisabled: () => 'Glossary bonus is off',
+  vulnerableSketchHealthMultiplier: (v) => `vulnerable sketches ×${v} HP`,
+  vulnerableSketchAttackMultiplier: (v) => `vulnerable sketches ×${v} ATK`,
+  quintessenceRedrawMinutesDivisor: () => 'Redraw QE ÷ minutes in the Redraw',
+  maxRedraws: (v) => `at most ${v} Redraws`,
+  currencyRewardMultiplier: (v) => `currency rewards ×${v}`,
+  statUpgradesDisabled: () => 'no Shop stat upgrades',
+  disabledRarities: (v) => `no ${v.join('/')} sketches`,
+  rarityOddsMultiplier: (v) => `rarity odds ×${v}`,
+  softcapTierPenaltyMultiplier: (v) => `softcap: each tier ÷${2 * v} (÷2 at Home)`,
+  currencyRewardDisabled: (v) => `no ${v.join('/')} rewards`,
+  allRewardMultiplier: (v) => `all rewards ×${v}`,
+  enemyOffenseStatMultiplier: (v) => `enemy offense stats ×${v}`,
+  enemyDefenseStatMultiplier: (v) => `enemy defense stats ×${v}`,
+  enemyChanceStatMultiplier: (v) => `enemy chance stats ×${v}`,
+  enemyDebuffStatMultiplier: (v) => `enemy debuffs ×${v}`,
+  enemyBuffStatMultiplier: (v) => `enemy buffs ×${v}`,
+  enemyUtilityStatMultiplier: (v) => `enemy utility stats ×${v}`,
+  conceptCurrencyOnly: (v) => `only ${v.join('/')} Concepts`,
+  currencyRewardOnly: (v) => `only ${v.join('/')} rewards`,
+  preserveCoffeeMilestonesOnRedraw: () => 'Coffee milestones kept on Redraw',
+};
+
+const NEXT_UNIVERSES = ['mv-easy-2', 'mv-easy-5', 'mv-medium-1', 'mv-medium-2', 'mv-medium-3', 'mv-medium-4', 'mv-hard-1', 'mv-hard-2', 'mv-hard-3'];
+
+function universeLabel(u) { return `${u.typeCode} (${DIFFICULTY_NAME[u.difficulty] || u.difficulty})`; }
+
+// Permanent effects a universe's first clear gives (`firstClear.effects`).
+const FIRST_CLEAR_EFFECT_TEXT = {
+  quintessenceFirstClearDoublings: (v) => `QE ×${Number(Math.pow(2, v).toFixed(2))} in every universe`,
+  originalUniverseQuintessenceMultiplier: (v) => `QE ×${v} in Home`,
+  brushDoublePlusChance: (v) => `+${Math.round(v * 100)}% chance of ++ brushes`,
+  timeAccelerationBonus: (v) => `+${v} time acceleration`,
+  battleSpeedupRateBonus: (v) => `+${Math.round(v * 100)}% Battle Speedup rate`,
+  baseLookaheadBonus: (v) => `+${v} lookahead`,
+  originalPendingQuintessenceConversion: (v) => `${v * 100}% of pending QE carried to Home`,
+};
+
+function firstClearText(ctx, u) {
+  const effects = Object.entries(u.firstClearEffects || {}).map(([k, v]) => (FIRST_CLEAR_EFFECT_TEXT[k] ? FIRST_CLEAR_EFFECT_TEXT[k](v) : null)).filter(Boolean);
+  const perks = [...effects, ...u.firstClearPerks.map(pretty)];
+  const kept = u.preservedSkills.map((id) => (ctx.skillById.get(id) || {}).name || pretty(id));
+  return [perks.length ? `perks: ${perks.join(', ')}` : '', kept.length ? `keeps skills: ${kept.join(', ')}` : ''].filter(Boolean).join(' · ');
+}
+
+// ---------- brushes ----------
+// Equipped brush effects multiply: a battle reward of currency X is × the equipped reward:X
+// values, Concept production of X × concept:X, and QE × qe (the game's `js` and reward code).
+// Brushes marked To Be Recycled cannot be equipped.
+
+const usableBrushes = (ctx) => (((ctx.mv.collectibles || {}).brushes) || []).filter((b) => !b.toBeRecycled);
+
+// The owned brush with the highest value for one effect key, or null.
+function bestBrushFor(brushes, key) {
+  let best = null;
+  for (const b of brushes) {
+    const v = Number((b.effects || {})[key]) || 0;
+    if (v > 0 && (!best || v > best.value)) best = { brush: b, value: v };
+  }
+  return best;
+}
+
+// Whether an effect key pays off under a universe's currency rules.
+function effectWorksIn(u, key) {
+  if (key === 'qe') return true;
+  const [kind, cur] = key.split(':');
+  const c = (u && u.constraints) || {};
+  const rewardOk = !(c.currencyRewardDisabled || []).includes(cur) && (!c.currencyRewardOnly || c.currencyRewardOnly.includes(cur));
+  // A Concept boost only helps if that currency can be earned there (milestones need it).
+  return kind === 'reward' ? rewardOk : rewardOk && (!c.conceptCurrencyOnly || c.conceptCurrencyOnly.includes(cur));
+}
+
+// Which brush effects raise QE here. The Concept chain is linear (Charcoal Concepts make Wax
+// Concepts, Wax make Graphite, Graphite make QE), so a concept:X boost on a running link
+// multiplies QE gain just like a qe boost does.
+function qeKeys(ctx) {
+  return ['qe', ...ctx.chain.filter((c) => c.index > 0 && c.index < ctx.cut && c.milestone > 0).map((c) => `concept:${c.currency}`)];
+}
+const qeValue = (b, keys) => keys.reduce((m, k) => m * (Number((b.effects || {})[k]) || 1), 1);
+
+// ---- When to swap QE brushes ----
+// The Concept chain is a row of integrators: Charcoal Concepts add Wax Concepts, Wax add Graphite,
+// Graphite add QE (the game's `ks`). A concept:X brush multiplies only what link X adds from now
+// on; the stock already built below it is untouched, and new output needs time to outweigh it.
+// Extra output of link i for one minute now is worth Π g_j (j ≤ i) × R^i / i! QE-boost-minutes by
+// a Redraw R minutes away, where g_j is link j's unboosted output per minute as a share of the
+// stock it feeds. So the top link pays most early in a run and a qe brush near the end.
+function conceptGrowth(ctx) {
+  const h = (ctx.history || []).filter((x) => x.redrawCount === ctx.redrawCount && x.concepts);
+  const latest = h[h.length - 1];
+  if (!latest) return null;
+  // Oldest reading in the last 15 minutes with the same brushes and no Temporal Skip since.
+  let base = null;
+  for (let i = h.length - 2; i >= 0; i--) {
+    const x = h[i];
+    if (x.brushKey !== latest.brushKey || h[i + 1].skips < x.skips - 0.01 || latest.t - x.t > 15 * 60000) break;
+    base = x;
+  }
+  if (!base || latest.t - base.t < 180000) return null;
+  const minutes = (latest.t - base.t) / 60000;
+  const links = [];
+  for (let j = 1; j < ctx.cut && j < ctx.chain.length; j++) {
+    const fed = ctx.chain[j - 1], link = ctx.chain[j];
+    if (!(fed.milestone > 0) || !(link.milestone > 0)) break;
+    const a = base.concepts[fed.currency], b = latest.concepts[fed.currency];
+    if (!(b > a)) break;
+    const gainLog = b + Math.log10(1 - Math.pow(10, a - b));
+    const eq = ctx.equippedEffects[`concept:${link.currency}`] || 1;
+    links.push({ currency: link.currency, gLog: gainLog - Math.log10(minutes) - b - Math.log10(eq) });
+  }
+  return links.length ? links : null;
+}
+
+// QE gained over the next stretch per minute of wearing brush `b`, in units of "QE brush ×2".
+function brushValue(b, links, R) {
+  const e = b.effects || {};
+  let v = (Number(e.qe) || 1) - 1;
+  let wLog = 0, fact = 1;
+  links.forEach((l, i) => {
+    fact *= i + 1;
+    wLog += l.gLog;
+    const m = Number(e[`concept:${l.currency}`]) || 1;
+    if (m > 1) v += (m - 1) * Math.pow(10, Math.min(300, wLog + (i + 1) * Math.log10(Math.max(R, 1e-6)) - Math.log10(fact)));
+  });
+  return v;
+}
+
+function brushTimingItem(ctx, brushes, equipped, tail) {
+  const links = conceptGrowth(ctx);
+  if (!links) return null;
+  const keys = ['qe', ...links.map((l) => `concept:${l.currency}`)];
+  const cands = brushes.filter((b) => keys.some((k) => Number((b.effects || {})[k]) > 1));
+  if (cands.length < 2) return null;
+  const keyText = (b) => Object.entries(b.effects || {}).filter(([k]) => keys.includes(k)).map(([k, v]) => effectText(k, v)).join(' + ');
+  const perm = permanentMilestoneInReach(ctx);
+  if (perm && perm.currency === 'Graphite') {
+    // Holding for a Graphite milestone: QE made before it is tiny next to the ×1000 rate after,
+    // so what counts is the Graphite Concepts built by then. Extra output of link i now adds
+    // Π g_j × T^(i-1)/(i-1)! Graphite Concepts per Graphite Concept at T minutes from now.
+    const conceptCands = cands.filter((b) => links.some((l) => Number((b.effects || {})[`concept:${l.currency}`]) > 1));
+    if (conceptCands.length) {
+      const stockValue = (b, T) => {
+        let v = 0, wLog = 0, fact = 1;
+        links.forEach((l, i) => {
+          if (i > 0) fact *= i;
+          wLog += l.gLog;
+          const m = Number((b.effects || {})[`concept:${l.currency}`]) || 1;
+          if (m > 1) v += (m - 1) * Math.pow(10, Math.min(300, wLog + i * Math.log10(Math.max(T, 1e-6)) - Math.log10(fact)));
+        });
+        return v;
+      };
+      const bestAt = (T) => conceptCands.reduce((m, b) => (stockValue(b, T) > stockValue(m, T) ? b : m), conceptCands[0]);
+      const pick = bestAt(perm.eta);
+      const segs = [];
+      for (let k = 76; k >= 0; k--) {
+        const T = Math.pow(10, k / 20);
+        const b = bestAt(T);
+        if (!segs.length || segs[segs.length - 1].b !== b) segs.push({ b, from: T });
+      }
+      const plan = segs.map((sg, i) => (segs.length === 1 ? keyText(sg.b)
+        : i === 0 ? `${keyText(sg.b)} while more than ${fmtSecs(segs[1].from * 60)} remain` : `then ${keyText(sg.b)}`)).join(', ');
+      const wearing = equipped.includes(pick);
+      return { kind: wearing ? 'ok' : 'do',
+        text: wearing ? `Right brush until ${perm.currency} Milestone ${perm.level} (~${fmtSecs(perm.eta * 60)}): ${keyText(pick)}.` : `Swap to ${keyText(pick)} until ${perm.currency} Milestone ${perm.level} (~${fmtSecs(perm.eta * 60)}).`,
+        sub: `Milestone ${perm.level} multiplies QE ×${fmtLog(milestoneStepLog(perm.level))} from then on, so a QE brush now adds almost nothing; what pays is the Graphite Concepts built by then. Plan at your current Concept totals: ${plan}. A Concept brush only multiplies what its link adds from now on, and that takes time to trickle down past the Concepts already built, which is why the higher link stops paying first. After the milestone this switches to a plan for your Redraw, ending on a QE brush.${tail}` };
+    }
+  }
+  const best = (R) => cands.reduce((m, b) => (brushValue(b, links, R) > brushValue(m, links, R) ? b : m), cands[0]);
+  // Segments of "minutes before your Redraw" with the same best brush, from far to near.
+  const segs = [];
+  for (let k = 76; k >= 0; k--) {
+    const R = Math.pow(10, k / 20); // 72 h down to 1 min
+    const b = best(R);
+    if (!segs.length || segs[segs.length - 1].b !== b) segs.push({ b, from: R });
+    segs[segs.length - 1].to = R;
+  }
+  const R = perm ? perm.eta : redrawAdvice(ctx).now ? 5 : Math.max(60, ctx.runMinutes);
+  const pick = best(R);
+  const sched = segs.map((s, i) => {
+    const when = segs.length === 1 ? 'the whole run' : i === 0 ? `more than ${fmtSecs(segs[1].from * 60)} before your Redraw`
+      : i === segs.length - 1 ? `the last ${fmtSecs(s.from * 60)}` : `${fmtSecs(segs[i + 1].from * 60)}–${fmtSecs(s.from * 60)} before`;
+    return `${when}: ${keyText(s.b)}`;
+  }).join('; ');
+  const wearing = equipped.includes(pick);
+  const horizon = perm ? `Redraw right after ${perm.currency} Milestone ${perm.level} (~${fmtSecs(R * 60)})` : `a Redraw in about ${fmtSecs(R * 60)}`;
+  return { kind: wearing ? 'ok' : 'do',
+    text: wearing ? `Your brush is right for now (${keyText(pick)}), assuming ${horizon}.` : `Swap to ${keyText(pick)} now, assuming ${horizon}.`,
+    sub: `Swap plan at your current Concept totals: ${sched}. A Concept brush only multiplies what its link adds from now on, and that takes time to trickle down past the Concepts already built, so higher links pay early and a QE brush pays at the end.${tail}` };
+}
+
+// Brushes another brush fully covers: every effect it has, the other has at least as strong.
+// With the second hand (Ambidextrous) a brush is only spare once two others cover it, since
+// both hands can then hold something at least as good. Equipped and Locked brushes are skipped.
+function coveredBrushes(ctx) {
+  const col = ctx.mv.collectibles || {};
+  const usable = (col.brushes || []).map((b, i) => ({ b, i })).filter((x) => !x.b.toBeRecycled);
+  const hands = (ctx.mv.firstClearPerkIds || []).includes('second-brush-slot') ? 2 : 1;
+  const equipped = new Set(col.equipped || []);
+  const covers = (o, x) => {
+    const fx = Object.entries(x.b.effects || {});
+    const of = o.b.effects || {};
+    if (!fx.every(([k, v]) => (Number(of[k]) || 0) >= Number(v))) return false;
+    // Identical brushes: the later one is the spare.
+    return fx.some(([k, v]) => (Number(of[k]) || 0) > Number(v)) || Object.keys(of).length > fx.length || o.i < x.i;
+  };
+  const name = (x) => matrixBrushName(x.b, x.i);
+  return usable.filter((x) => !equipped.has(x.b.id) && !x.b.locked).map((x) => {
+    const by = usable.filter((o) => o !== x && covers(o, x));
+    return by.length >= hands ? { name: name(x), what: Object.entries(x.b.effects || {}).map(([k, v]) => `${effectName(k)} ×${v}`).join(', '), by: by.slice(0, hands).map(name) } : null;
+  }).filter(Boolean);
+}
+
+function coveredBrushItem(ctx) {
+  const list = coveredBrushes(ctx);
+  if (!list.length) return null;
+  const many = list.length > 1;
+  return { kind: 'do', text: `Recycle ${list.length} brush${many ? 'es' : ''} another brush fully covers`,
+    sub: `${list.map((c) => `${c.name} (${c.what}): covered by ${c.by.join(' and ')}`).join('; ')}. Every effect on ${many ? 'them' : 'it'} is matched or beaten by a brush you keep, so ${many ? 'they' : 'it'} will never be the better one to wear.` };
+}
+
+// What to have equipped. While the Artist tool's currency can still be earned this Redraw, the
+// best brush for that currency; otherwise the brush that multiplies QE most.
+function brushAdvice(ctx) {
+  const { mv, universe } = ctx;
+  const col = mv.collectibles || {};
+  const brushes = usableBrushes(ctx);
+  if (!brushes.length || !universe) return null;
+  const equipped = brushes.filter((b) => (col.equipped || []).includes(b.id));
+  const eqText = equipped.map(brushText).join(' + ') || 'nothing';
+  // Effects on the equipped brush that do nothing in this universe.
+  const dead = equipped.flatMap((b) => Object.entries(b.effects || {})).filter(([k]) => {
+    if (!effectWorksIn(universe, k)) return true;
+    const [kind, cur] = k.split(':');
+    return kind === 'concept' && ctx.chain.find((c) => c.currency === cur)?.index > ctx.cut;
+  }).map(([k, v]) => effectText(k, v));
+  const deadText = dead.length ? ` Your ${dead.join(', ')} does nothing here (${ctx.deadLink ? `the Concept chain stops at ${ctx.deadLink.currency}` : 'this universe does not pay it'}).` : '';
+  const tool = artistTool(ctx);
+  if (tool && (tool.payers.length || tool.growing || tool.unknown)) {
+    const keys = [`reward:${tool.cur}`, `concept:${tool.cur}`].filter((k) => effectWorksIn(universe, k));
+    const picks = keys.map((k) => ({ key: k, best: bestBrushFor(brushes, k) })).filter((p) => p.best);
+    if (!picks.length || picks.some((p) => equipped.includes(p.best.brush))) return null;
+    return { kind: 'tip', text: `Brush for the Artist tool's ${tool.cur}: ${effectText(picks[0].key, picks[0].best.value)}`,
+      sub: `${picks.map((p) => `best ${effectText(p.key, p.best.value)} (Tier ${ROMAN[p.best.brush.tier]}: ${brushText(p.best.brush)})`).join('; ')}. You have ${eqText} equipped. Reward brushes multiply battle rewards of that currency; Concept brushes its Concept production.${deadText}` };
+  }
+  const toolNext = tool ? ` When the next Redraw starts, switch to your best ${tool.cur} brush until the Artist tool is bought.` : '';
+  const timed = brushTimingItem(ctx, brushes, equipped, `${deadText}${toolNext}`);
+  if (timed) return timed;
+  const keys = qeKeys(ctx);
+  const ranked = brushes.map((b) => ({ b, v: qeValue(b, keys) })).filter((x) => x.v > 1).sort((a, b) => b.v - a.v);
+  const best = ranked[0];
+  const nowV = equipped.reduce((m, b) => m * qeValue(b, keys), 1);
+  const toolNote = tool ? ` When the next Redraw starts, switch to your best ${tool.cur} brush until the Artist tool is bought.` : '';
+  const waitNote = ' Which brush pays most depends on how long until your Redraw: the swap plan (Charcoal → Wax → QE brush) appears after 3 minutes of readings with one brush and no Temporal Skip.';
+  // No Concept readings yet: the right brush depends on timing, so do not call any one the best.
+  if (conceptGrowth(ctx) === null && ranked.length > 1) {
+    return { kind: 'note', text: 'Working out when to swap brushes…',
+      sub: `It needs 3 minutes of readings with one brush on and no Temporal Skip. Higher-link Concept brushes (Charcoal) pay early in a run, lower ones (Wax) later, and a QE brush at the very end.${deadText}${toolNote}` };
+  }
+  if (!best || nowV >= best.v) return { kind: 'note', text: `Your brush has the biggest QE multiplier here (×${nowV}).`, sub: `${deadText.trim()}${toolNote}${waitNote}`.trim() };
+  const relevant = Object.entries(best.b.effects || {}).filter(([k]) => keys.includes(k)).map(([k, v]) => effectText(k, v));
+  return { kind: 'do', text: `Equip ${brushText(best.b)} for QE (×${best.v} vs ×${nowV} now).`,
+    sub: `QE comes from the Concept chain, so ${relevant.join(' and ')} raises QE gain. You have ${eqText} equipped.${deadText}${toolNote}${waitNote}` };
+}
+
+// The player's strongest brush effects that work in a universe, one per effect.
+function brushFit(ctx, u) {
+  const brushes = usableBrushes(ctx);
+  if (!brushes.length) return '';
+  const c = u.constraints || {};
+  const keys = [...new Set(brushes.flatMap((b) => Object.keys(b.effects || {})))].filter((k) => effectWorksIn(u, k));
+  const useful = keys.map((k) => ({ k, v: bestBrushFor(brushes, k).value })).sort((a, b) => b.v - a.v).slice(0, 6).map(({ k, v }) => effectText(k, v));
+  const limits = [c.currencyRewardOnly ? `only ${c.currencyRewardOnly.join('/')} rewards` : '', c.conceptCurrencyOnly ? `only ${c.conceptCurrencyOnly.join('/')} Concepts` : '',
+    (c.currencyRewardDisabled || []).length ? `no ${c.currencyRewardDisabled.join('/')} rewards` : ''].filter(Boolean).join(', ');
+  return `${limits ? `${limits}; ` : ''}your best brushes there: ${useful.length ? useful.join(', ') : 'none'}`;
+}
+
+// The next brush reward. A brush drops the first time you beat a universe's Artist in a visit
+// (processCombatRewards). It is rolled when you reincarnate, from the destination's difficulty,
+// and kept in pendingBrushes; on load the game already moves any effect that difficulty does
+// not offer, so what the save holds is exactly what will drop.
+const ROMAN = ['', 'I', 'II', 'III', 'IV', 'V', 'VI'];
+// Tier I–VI odds in % by difficulty (`et` in the game).
+const BRUSH_TIER_ODDS = {
+  original: [85, 14, 0.99, 0.01, 0, 0], easy: [85, 14, 0.99, 0.01, 0, 0], medium: [20, 55, 24.5, 0.475, 0.025, 0],
+  hard: [0, 30, 45, 24, 0.975, 0.025], brutal: [0, 0, 20, 60, 19, 1],
+};
+const effectText = (k, v) => (k === 'qe' ? `QE ×${v}` : `${k.split(':')[1]} ${k.split(':')[0]} ×${v}`);
+const brushText = (b) => Object.entries(b.effects || {}).map(([k, v]) => effectText(k, v)).join(', ');
+
+// Tier odds for a brush rolled on arrival in a universe of this difficulty (`Ca` in the game).
+// Home moves from its own odds toward Farfield's as the Home Artist difficulty rises: toward
+// Parallax up to 1000, Orthogonal by 1e5, Farfield from 1e8 (log scale above 1000).
+// Tiers above the starting table's highest are counted in that highest tier (`ls`).
+function brushTierOdds(difficulty, homeDifficulty = 0) {
+  const O = BRUSH_TIER_ODDS;
+  const lerp = (from, to, f) => {
+    let top = from.length - 1;
+    while (top > 0 && from[top] === 0) top--;
+    let extra = 0;
+    const out = from.map((v, i) => { const x = v + (to[i] - v) * f; if (i <= top) return x; extra += x; return 0; });
+    out[top] += extra;
+    return out;
+  };
+  const t = Number(homeDifficulty) || 0;
+  if (difficulty !== 'original' || t <= 0) return O[difficulty] || O.original;
+  if (t >= 1e8) return O.brutal;
+  if (t >= 1e5) return lerp(O.hard, O.brutal, Math.log10(t / 1e5) / 3);
+  if (t >= 1e3) return lerp(O.medium, O.hard, Math.log10(t / 1e3) / 2);
+  return lerp(O.original, O.medium, t / 1e3);
+}
+const fmtPct = (p) => `${Number(p.toPrecision(3))}%`;
+
+// The Brush tab's tier chances: one line per difficulty, just the % per tier.
+function brushTierChances(ctx) {
+  const home = Number(ctx.mv.homeArtistDifficulty) || 0;
+  return ['original', 'easy', 'medium', 'hard', 'brutal'].map((d) => {
+    const odds = brushTierOdds(d, home).map((p, i) => (p > 0 ? `${ROMAN[i + 1]} ${fmtPct(p)}` : '')).filter(Boolean);
+    const here = ctx.universe && ctx.universe.difficulty === d;
+    return { kind: here ? 'focus' : 'note', text: `${DIFFICULTY_NAME[d]}${d === 'original' && home > 0 ? ` (Artist difficulty ${home})` : ''}`, sub: odds.join(' · ') };
+  });
+}
+
+// Every brush effect key, in the game's order (`Pt`): rewards, QE, then Concepts from Wax up.
+const ALL_CURRENCIES = ['Graphite', 'Wax', 'Charcoal', 'Coffee', 'Ink', 'Marker', 'Acrylic', 'Spray', 'Photon', 'Gold Leaf'];
+const BRUSH_KEYS = ['qe', ...ALL_CURRENCIES.map((c) => `reward:${c}`), ...ALL_CURRENCIES.slice(1).map((c) => `concept:${c}`)];
+// Value range of one effect by tier I–VI (`je` in the game).
+const BRUSH_TIER_RANGE = [[5, 25], [10, 100], [25, 250], [100, 1e3], [500, 1e4], [2500, 1e5]];
+
+// The Matrix tab, in the game's own words: every brush effect with the best value you own, what
+// you wear, and what the pending brush brings; then each brush. `toBeRecycled` brushes sit in
+// the Recycler staging area and cannot be equipped until returned to Inventory.
+const EFFECT_GROUPS = [['QE', ['qe']], ['Battle Rewards', ALL_CURRENCIES.map((c) => `reward:${c}`)],
+  ['Concept production', ALL_CURRENCIES.slice(1).map((c) => `concept:${c}`)]];
+const effectName = (k) => (k === 'qe' ? 'QE gain' : k.startsWith('reward:') ? `${k.slice(7)} rewards` : `${k.slice(8)} Concept production`);
+const SECRET_BRUSH_NAMES = { 'secret-bad-santa': 'Bad Santa', 'secret-good-santa': 'Good Santa', 'secret-epic-santa': 'Epic Santa', 'secret-starter': 'Starter Brush' };
+
+function matrixBrushName(b, i) {
+  const secret = Object.keys(SECRET_BRUSH_NAMES).find((p) => String(b.id).startsWith(p));
+  return secret ? SECRET_BRUSH_NAMES[secret] : `Brush #${i + 1}`;
+}
+
+// ---------- Presets tab ----------
+// One Brush preset per effect, to copy into the game by hand: battle rewards in currency order,
+// then QE, then Concepts (the game's order). Each holds the best brush for that effect (the best
+// two with the second hand; effects in one hand multiply). Rows say whether the preset already
+// in that slot of the game is as good, so after a new brush only the changed slots need redoing.
+const PRESET_ABBR = { Graphite: 'GRA', Wax: 'WAX', Charcoal: 'CHA', Coffee: 'COF', Ink: 'INK', Marker: 'MAR',
+  Acrylic: 'ACR', Spray: 'SPR', Photon: 'PHO', 'Gold Leaf': 'GL' };
+const PRESET_KEYS = [...ALL_CURRENCIES.map((c) => `reward:${c}`), 'qe', ...ALL_CURRENCIES.slice(1).map((c) => `concept:${c}`)];
+const presetName = (key) => (key === 'qe' ? 'QE' : key.startsWith('concept:') ? `C-${PRESET_ABBR[key.slice(8)]}` : PRESET_ABBR[key.slice(7)]);
+
+function presetPlan(ctx) {
+  const col = ctx.mv.collectibles || {};
+  const all = (col.brushes || []).map((b, i) => ({ b, i, name: matrixBrushName(b, i) }));
+  const usable = all.filter((x) => !x.b.toBeRecycled);
+  const byId = new Map(all.map((x) => [x.b.id, x]));
+  const hands = (ctx.mv.firstClearPerkIds || []).includes('second-brush-slot') ? 2 : 1;
+  const current = col.presets || [];
+  const val = (x, key) => Number((x.b.effects || {})[key]) || 0;
+  const desc = (x) => `${x.name}: Tier ${ROMAN[x.b.tier] || x.b.tier}${'+'.repeat((x.b.bonusEffects || []).length)} · ${brushText(x.b)}`;
+  return PRESET_KEYS.map((key, n) => {
+    const picks = usable.filter((x) => val(x, key) > 0).sort((a, b) => val(b, key) - val(a, key)).slice(0, hands);
+    const total = picks.reduce((m, x) => m * val(x, key), 1);
+    const have = current[n];
+    const haveBrushes = ((have && have.brushIds) || []).map((id) => byId.get(id)).filter(Boolean);
+    const haveTotal = haveBrushes.filter((x) => !x.b.toBeRecycled && val(x, key) > 0).reduce((m, x) => m * val(x, key), 1);
+    const haveText = haveBrushes.length ? haveBrushes.map(desc).join(' + ') : 'no brush';
+    const matches = picks.length ? haveBrushes.length > 0 && haveTotal >= total - 1e-9 : !haveBrushes.length;
+    return { slot: n + 1, key, name: presetName(key), label: effectName(key), picks, total, have, haveText, matches, desc };
+  });
+}
+
+function presetItems(ctx, from, to) {
+  const limit = Number(((ctx.universe || {}).constraints || {}).brushPresetLimit) || 0;
+  const head = from === 0 ? [{ kind: 'note', text: 'One preset per effect, best brush in each',
+    sub: `Shift+1 to Shift+0 load presets 1–10. The game allows up to 25 preset slots. Green rows already match the preset in that slot; the rest need changing.${limit ? ` This universe only lets you use the first ${limit} presets.` : ''}` }] : [];
+  return [...head, ...presetPlan(ctx).slice(from, to).map((p) => {
+    const hotkey = p.slot <= 10 ? ` (Shift+${p.slot % 10})` : '';
+    if (!p.picks.length) {
+      const keep = `Keep slot ${p.slot} as an empty preset named ${p.name}, so the slots after it stay put.`;
+      return { kind: 'skip', text: `${p.slot}. ${p.name}${hotkey}: no brush has ${p.label} yet`,
+        sub: !p.have ? `Add preset slot ${p.slot}. ${keep}` : p.matches ? `✓ Your preset ${p.slot} is empty. ${keep}` : `Your preset ${p.slot} (${p.have.name}) has ${p.haveText}. ${keep}` };
+    }
+    const brushes = p.picks.map(p.desc).join(' + ');
+    const status = p.matches ? `✓ Your preset ${p.slot}${p.have && p.have.name ? ` (${p.have.name})` : ''} already has this.`
+      : p.have ? `Change preset ${p.slot}${p.have.name ? ` (${p.have.name})` : ''}: it has ${p.haveText}.`
+        : `Add preset slot ${p.slot}.`;
+    return { kind: p.matches ? 'have' : 'do', text: `${p.slot}. ${p.name}${hotkey}: ${p.label} ×${Number(p.total.toPrecision(4))}`, sub: `${brushes}. ${status}` };
+  })];
+}
+
+function brushMatrix(ctx) {
+  const col = ctx.mv.collectibles || {};
+  const all = col.brushes || [];
+  const pend = col.pendingBrushes || [];
+  if (!all.length && !pend.length) return null;
+  const cut = new Set(ctx.chain.filter((c) => c.index >= ctx.cut).map((c) => c.currency));
+  const works = (key) => key === 'qe' || (effectWorksIn(ctx.universe, key) && !(key.startsWith('concept:') && cut.has(key.slice(8))));
+  const nameOf = matrixBrushName;
+  const equippedIds = new Set(col.equipped || []);
+  const brushes = all.map((b, i) => ({ b, name: nameOf(b, i), tier: ROMAN[b.tier] || String(b.tier || ''), plus: '+'.repeat((b.bonusEffects || []).length),
+    equipped: equippedIds.has(b.id), staged: Boolean(b.toBeRecycled), locked: Boolean(b.locked) }));
+  const usable = brushes.filter((x) => !x.staged);
+  const bestOf = (key) => usable.reduce((m, x) => {
+    const v = Number((x.b.effects || {})[key]) || 0;
+    return v > 0 && (!m || v > m.value) ? { value: v, name: x.name, tier: x.tier } : m;
+  }, null);
+  const worn = ctx.equippedEffects || {};
+  const next = pend[0] ? pend[0].effects || {} : {};
+  const groups = EFFECT_GROUPS.map(([title, keys]) => ({ title, rows: keys.map((key) => {
+    const best = bestOf(key);
+    const n = Number(next[key]) || null;
+    return { key, label: key === 'qe' ? 'QE gain' : key.split(':')[1], works: works(key), best,
+      worn: Number(worn[key]) > 1 ? Number(worn[key]) : null, next: n, upgrade: n !== null && !(best && best.value >= n) };
+  }) }));
+  const rows = groups.flatMap((g) => g.rows);
+  return {
+    universe: ctx.universe ? ctx.universe.typeCode : '',
+    groups,
+    counts: { owned: rows.filter((r) => r.best).length, total: rows.length, missing: rows.filter((r) => !r.best).map((r) => effectName(r.key)) },
+    brushes: brushes.map((x) => ({ name: x.name, tier: x.tier, plus: x.plus, equipped: x.equipped, staged: x.staged, locked: x.locked,
+      effects: Object.entries(x.b.effects || {}).map(([k, v]) => ({ label: effectName(k), value: v, works: works(k), best: !x.staged && bestOf(k)?.value === v })) })),
+    pending: pend.map((b) => ({ tier: ROMAN[b.tier] || String(b.tier || ''), plus: '+'.repeat((b.bonusEffects || []).length),
+      effects: Object.entries(b.effects || {}).map(([k, v]) => ({ label: effectName(k), value: v, works: works(k), upgrade: !(bestOf(k)?.value >= v) })) })),
+    ranges: BRUSH_TIER_RANGE.map(([lo, hi], i) => ({ tier: ROMAN[i + 1], lo, hi })),
+  };
+}
+
+function nextBrush(ctx) {
+  const { mv, universe } = ctx;
+  const col = mv.collectibles || {};
+  const pending = col.pendingBrushes || [];
+  const owned = usableBrushes(ctx);
+  const eff = mv.resolvedEffects || mv.permanentEffects || {};
+  const plusChance = 0.05 + Math.min(0.45, Number(eff.brushPlusChanceBonus) || 0);
+  const doubleChance = Math.min(1, Number(eff.brushDoublePlusChance) || 0);
+  const chances = `Bonus (+) effect chance on a roll: ${Math.round(plusChance * 1000) / 10}%${doubleChance ? `, then ++ ${Math.round(doubleChance * 100)}%` : ''}. Repeat clears of PR-9ØŁ2 raise it (toward 50%).`;
+  if (!pending.length) {
+    const why = mv.currentUniverseArtistDefeated ? 'You already took this universe\'s brush.' : 'None is rolled for this visit.';
+    return [{ kind: 'note', text: 'No brush is waiting.',
+      sub: `${why} The next one is rolled when you reincarnate, from the destination's difficulty (see Brush tier chances). ${chances}` }];
+  }
+  const items = pending.map((b, i) => {
+    const plus = '+'.repeat((b.bonusEffects || []).length);
+    const vs = Object.entries(b.effects || {}).map(([k, v]) => {
+      const best = bestBrushFor(owned, k);
+      return best ? `${effectText(k, v)} vs your best ×${best.value}${v > best.value ? ' (upgrade)' : ''}` : `${effectText(k, v)} (you have none)`;
+    });
+    const upgrades = Object.entries(b.effects || {}).filter(([k, v]) => !(bestBrushFor(owned, k)?.value >= v)).length;
+    return { kind: upgrades ? 'tip' : 'note',
+      text: `${pending.length > 1 ? `Choice ${i + 1}: ` : 'Next brush: '}Tier ${ROMAN[b.tier] || b.tier}${plus} · ${brushText(b)}`,
+      sub: `${vs.join('; ')}.` };
+  });
+  const when = mv.currentUniverseArtistDefeated ? 'It is awarded on your next Artist win here.'
+    : `It drops the first time you beat this universe's Artist${universe && universe.artistTool && !mv.currentUniverseArtistUnlocked ? ` (unlock it with the tool: ${fmtLog((artistTool(ctx) || {}).costLog ?? universe.artistTool.costLog10)} ${universe.artistTool.currency})` : ''}.`;
+  items.push({ kind: 'note', text: when, sub: `${pending.length > 1 ? 'You pick one of these, and cannot reincarnate until you do. ' : ''}New brushes are not equipped for you. ${chances}` });
+  return items;
+}
+
+// Feat medals: an earned medal multiplies currency rewards by 1 + (featBase − 1)/10, an enhanced
+// one by featBase (applied before the reward exponent). The n-th enhancement costs
+// 10 × base^(n(n−1)/2) × 0.99^stacks of your largest currency, and only in Home
+// (getMedalCost / purchaseMedal in the game's store).
+function medalAdvice(ctx, purchased, unenhanced) {
+  if (!unenhanced.length) return null;
+  const { state, mv, universe } = ctx;
+  const featBase = Number((state.fundamentals || {}).featBase) || 1.1;
+  const eff = mv.resolvedEffects || {};
+  const base = Math.max(1.075, 1.1 - Math.max(0, Number(eff.featMedalCostBaseReduction) || 0));
+  const discountLog = Math.floor(Math.max(0, Number(eff.featMedalCostReductionStacks) || 0)) * Math.log10(0.99);
+  const costLog = (n) => 1 + (n * (n - 1) / 2) * Math.log10(base) + discountLog;
+  const n = purchased.size + 1;
+  const richest = Object.entries(state.currencies || {}).map(([c, v]) => [c, lg(v)]).sort((a, b) => b[1] - a[1])[0] || ['', -Infinity];
+  let affordable = 0;
+  while (affordable < unenhanced.length && costLog(n + affordable) <= richest[1]) affordable++;
+  const gainEach = featBase / (1 + (featBase - 1) / 10);
+  const allGain = Math.pow(gainEach, unenhanced.length);
+  const home = universe && universe.difficulty === 'original';
+  const pct = (x) => `${((x - 1) * 100).toFixed(x < 1.1 ? 1 : 0)}%`;
+  return { kind: home && affordable ? 'do' : 'note',
+    text: `${unenhanced.length} feat medal${unenhanced.length > 1 ? 's' : ''} earned but not enhanced`,
+    sub: `Enhancing all of them would add ${pct(allGain)} to currency rewards (each one ${pct(gainEach)}, before the reward exponent). The next costs ${fmtLog(costLog(n))} of your largest currency and each after costs more (the ${unenhanced.length}th: ${fmtLog(costLog(n + unenhanced.length - 1))}). `
+      + (home ? (affordable ? `You are Home with ${fmtLog(richest[1])} ${richest[0]}: enhance ${affordable} now.` : `You are Home but have only ${fmtLog(richest[1])} ${richest[0]}.`)
+        : `Only possible in Home (00-0000); plan it for when a Home run's currencies get that high.`) };
+}
+
+// ---------- Uni Skills tab ----------
+// When you reincarnate, the game keeps every skill named by a cleared universe (its
+// firstClear.preservedSkills) at the higher of its current level and the level already kept
+// (multiverse.preservedSkillLevels). A skill you never bought has no level to keep.
+function skillLevelText(level, max) { return max > 0 ? `lv ${level}/${max}` : `lv ${level}`; }
+
+// One row per skill: purchased or not, and what reincarnating would keep.
+function keptSkillRows(ctx, ids) {
+  const levels = ctx.state.skillLevels || {};
+  const kept = ctx.mv.preservedSkillLevels || {};
+  return ids.map((id) => {
+    const s = ctx.skillById.get(id) || { id, name: pretty(id), description: '', maxLevel: 0 };
+    return { s, level: num(levels[id]), kept: num(kept[id]), st: skillState(ctx, id) };
+  });
+}
+
+function keptSkillItem(ctx, r) {
+  const max = r.s.maxLevel || 0;
+  const desc = (r.s.description || '').trim();
+  const parts = desc ? [/[.!?]$/.test(desc) ? desc : `${desc}.`] : [];
+  if (r.level > 0) {
+    const room = max > 0 && r.level < max ? ` More levels are kept too (max ${max}).` : '';
+    parts.push(r.kept >= r.level ? `Already kept at lv ${r.kept}.${room}`
+      : r.kept > 0 ? `Kept level goes from ${r.kept} to ${r.level} when you reincarnate.${room}`
+        : `Kept at lv ${r.level} when you reincarnate.${room}`);
+    return { kind: 'have', text: `✓ ${r.s.name}  (${skillLevelText(r.level, max)})`, sub: parts.join(' ') };
+  }
+  if (r.kept > 0) parts.push(`Already kept at lv ${r.kept}.`);
+  if (r.st) {
+    const when = r.st.locked ? `Locked: ${r.st.locked}`
+      : r.st.costLog <= ctx.quintessenceLog ? 'Affordable now'
+        : r.st.costLog <= addLog(ctx.quintessenceLog, ctx.pendingLog) ? 'Affordable after a Redraw' : 'Not affordable yet';
+    parts.push(`${fmtLog(r.st.costLog)} QE · ${when}.`);
+  }
+  return { kind: r.kept > 0 ? 'skip' : 'missing', text: `✗ ${r.s.name}  (not purchased)`, sub: parts.join(' ') };
+}
+
+function uniSkills(ctx) {
+  const { mv, universe } = ctx;
+  if (!universe) return [{ kind: 'note', text: 'Could not tell which universe you are in.' }];
+  const ids = universe.preservedSkills || [];
+  if (!ids.length) return [{ kind: 'note', text: `${universeLabel(universe)} keeps no skills.` }];
+  const rows = keptSkillRows(ctx, ids);
+  const cleared = (mv.completedUniverseIds || []).includes(universe.id);
+  return [{
+    kind: 'note',
+    text: `${universeLabel(universe)}: ${rows.filter((r) => r.level > 0).length} of ${rows.length} purchased`,
+    sub: cleared
+      ? 'Cleared. When you reincarnate, each skill below is kept at the highest level you have when you leave.'
+      : mv.currentUniverseArtistDefeated
+        ? 'Artist beaten. When you reincarnate, each purchased skill below is kept at its level then.'
+        : 'Beat the Artist here, then reincarnate: each purchased skill below is kept at its level then. Unpurchased ones are not kept.',
+  }, ...rows.map((r) => keptSkillItem(ctx, r))];
+}
+
+// Cleared universes other than this one, in the game's universe order. Their skills are kept
+// whenever you reincarnate, from any universe, so buying them anywhere counts.
+function clearedUniverses(ctx) {
+  const done = new Set(ctx.mv.completedUniverseIds || []);
+  return ctx.universes.filter((u) => done.has(u.id) && (!ctx.universe || u.id !== ctx.universe.id) && (u.preservedSkills || []).length);
+}
+
+function clearedUniverseSkills(ctx, u) {
+  const rows = keptSkillRows(ctx, u.preservedSkills);
+  const bought = rows.filter((r) => r.level > 0).length;
+  return [{ kind: 'note', text: `${bought} of ${rows.length} purchased`,
+    sub: bought < rows.length ? 'Cleared, so buy the rest in any universe and they are kept from your next reincarnation.' : 'All purchased.' },
+  ...rows.map((r) => keptSkillItem(ctx, r))];
+}
+
+function multiverse(ctx) {
+  const { mv, state, universe } = ctx;
+  if (!mv.isUnlocked) return [{ kind: 'note', text: 'Multiverse not unlocked yet: defeat the Artist first.' }];
+  const items = [];
+  const completed = new Set(mv.completedUniverseIds || []);
+  const unlocked = new Set(mv.unlockedUniverseIds || []);
+  if (universe) {
+    const c = universe.constraints || {};
+    const rules = Object.entries(c).map(([k, v]) => (CONSTRAINT_TEXT[k] ? CONSTRAINT_TEXT[k](v) : null)).filter(Boolean);
+    items.push({ kind: 'note', text: `In ${universeLabel(universe)}`, sub: rules.length ? rules.join(' · ') : 'No special rules.' });
+    if (universe.artistTool && !mv.currentUniverseArtistDefeated) {
+      const have = lg((state.currencies || {})[universe.artistTool.currency]);
+      const cost = (artistTool(ctx) || {}).costLog ?? universe.artistTool.costLog10;
+      items.push({ kind: mv.currentUniverseArtistUnlocked ? 'do' : 'meter',
+        text: mv.currentUniverseArtistUnlocked ? 'The Artist is unlocked: go beat it.' : `Artist tool (Unlabeled Thing): ${fmtLog(cost)} ${universe.artistTool.currency}`,
+        sub: mv.currentUniverseArtistUnlocked ? '' : `You have ${fmtLog(have)} ${universe.artistTool.currency} (bar on a log scale).`,
+        bar: mv.currentUniverseArtistUnlocked ? undefined : Math.max(0, Math.min(1, have / cost)) });
+    }
+    if (!completed.has(universe.id)) {
+      const t = firstClearText(ctx, universe);
+      if (t) items.push({ kind: 'tip', text: 'First clear here gives', sub: `${t}${universe.preservedSkills.length ? '. Kept skills keep the highest level you reach before reincarnating, so level them up before you leave.' : ''}` });
+    }
+    for (const tip of COMMUNITY_TIPS[universe.id] || []) items.push({ kind: 'farm', text: 'Player tip', sub: tip });
+    const exp = Math.floor(addLog(ctx.lifetimeLog, ctx.pendingLog));
+    if (exp > 0) {
+      items.push({ kind: 'tip', text: `This universe's QE exponent: e${exp}`,
+        sub: `Repeat rewards use floor(log10(lifetime + pending QE)); many grow with its square, some linearly. The next step, e${exp + 1}, needs ${fmtLog(exp + 1)} QE in total (now ${fmtLog(addLog(ctx.lifetimeLog, ctx.pendingLog))}). Pending QE counts${c.quintessenceRedrawMinutesDivisor ? ', without the minutes divisor' : ''}, so there is no need to Redraw before reincarnating.` });
+    }
+  }
+  const medals = new Set(state.purchasedMedals || []);
+  const unenhanced = (state.achievedMedals || []).filter((m) => !medals.has(m));
+  const medalItem = medalAdvice(ctx, medals, unenhanced);
+  if (medalItem) items.push(medalItem);
+  const done = (difficulty) => [...completed].filter((id) => (ctx.universes.find((u) => u.id === id) || {}).difficulty === difficulty).length;
+  for (const [tier, [prev, need]] of Object.entries(GATE)) {
+    const have = done(prev);
+    if (have < need) { items.push({ kind: 'note', text: `${DIFFICULTY_NAME[tier]} universes unlock after ${need} different ${DIFFICULTY_NAME[prev]} clears (you have ${have}).` }); break; }
+  }
+  const nextUp = NEXT_UNIVERSES.map((id) => ctx.universes.find((u) => u.id === id))
+    .filter((u) => u && !completed.has(u.id) && (!universe || u.id !== universe.id)).slice(0, 3);
+  for (const u of nextUp) {
+    const tip = (COMMUNITY_TIPS[u.id] || [])[0];
+    items.push({ kind: unlocked.has(u.id) ? 'farm' : 'locked', text: `Next: ${universeLabel(u)}${unlocked.has(u.id) ? '' : ' (locked)'}`,
+      sub: [firstClearText(ctx, u), brushFit(ctx, u), tip ? `Players: ${tip}` : ''].filter(Boolean).join(' · ') });
+  }
+  const laterCodes = ctx.codes.later.filter((c) => !c.action); // the rest are in Do now
+  if (laterCodes.length) {
+    items.push({ kind: 'note', text: 'Secret codes for later', sub: laterCodes.map((c) => `${c.text} (${c.reward}) ${c.wait}`).join(' · ') });
+  }
+  const warn = [];
+  const m5 = ctx.universes.find((u) => u.id === 'mv-medium-5');
+  if (m5 && unlocked.has(m5.id) && !completed.has(m5.id)) warn.push(`${m5.typeCode}: at most ${m5.constraints.maxRedraws || 20} Redraws; wait until you have cleared an Orthogonal universe`);
+  const e1 = ctx.universes.find((u) => u.id === 'mv-easy-1');
+  if (e1 && unlocked.has(e1.id) && !completed.has(e1.id) && medals.size < 50) warn.push(`${e1.typeCode}: the game warns about it below 50 enhanced medals (you have ${medals.size})`);
+  if (warn.length) items.push({ kind: 'skip', text: 'Hold off on', sub: warn.join(' · ') });
+  return items;
+}
+
+function principles() {
+  return [
+    { kind: 'note', text: 'Concept Milestones come first. They are reached from currency earned in the current Redraw, and each one switches on more of the Concept chain.' },
+    { kind: 'note', text: 'Redraw when a run grows lifetime QE slower than its own average (the Redraw section tracks this). Softcap strength differs by universe: each tier is ÷2 at Home but ÷6 in some Parallax universes. Redrawing before the Concept chain is running wastes the run.' },
+    { kind: 'note', text: 'Reward exponents beat reward multipliers: a reward is (base × multiplier) raised to (1 + exponent).' },
+    { kind: 'note', text: 'Repeat wins decay (1 / (1 + wins × decay)). Spread wins across many sketches and lower Decay Factor.' },
+    { kind: 'note', text: "Spend Quintessence on exponents and decay as soon as you can afford them; don't hoard it." },
+    { kind: 'note', text: 'Tools beat stat upgrades. Among stats, HP and ATK first; percent upgrades only help stats you already have.' },
+    { kind: 'note', text: 'After the Artist dies, push QE before reincarnating if the next power of ten is close: many repeat rewards grow with the square of the QE exponent (some linearly), and the exponent only rises when lifetime + pending QE crosses a power of ten.' },
+    { kind: 'note', text: 'Generators and the Synthesizer keep working offline; Battle Speedup and Temporal Skips charge over time, so never let them sit full.' },
+    ...COMMUNITY_GENERAL.map((t) => ({ kind: 'farm', text: 'Player tip', sub: t })),
+  ];
+}
+
+module.exports = { analyze, codeAlerts, estimateFight, averageHitEstimate, softcapTier, fmtLog, lg };

@@ -1,0 +1,94 @@
+<!doctype html>
+<!-- Replica of the game's Pop Critique dialog (same layout rules as the game's markup), used by the self-test. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<style>
+  :root { --violet: oklch(60.6% .25 292.717); }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; font: 16px/1.5 ui-sans-serif, system-ui, sans-serif; }
+  body { background: #0d0d0d; color: #fff; overflow: hidden; }
+  /* Fake game screen behind the dialog, including a violet-bordered button. */
+  .game { position: absolute; inset: 0; display: grid; grid-template-columns: 300px 1fr 200px; gap: 16px; padding: 16px; }
+  .game > div { border: 2px solid #444; background: #262626; }
+  .game .side { border-color: var(--violet); height: 60px; }
+  .tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; padding: 12px; }
+  .tiles div { height: 220px; border: 3px solid #2f6f3a; background: #1c1c1c; }
+  .tiles div:nth-child(3n) { border-color: #c00; }
+
+  .backdrop { position: fixed; inset: 0; z-index: 10; display: flex; align-items: center; justify-content: center; background: rgb(0 0 0 / .75); padding: 12px; }
+  .dialog { position: relative; max-height: 95dvh; width: 100%; max-width: 64rem; overflow-y: auto; border: 2px solid var(--violet); background: #fff; color: oklch(20.5% 0 0); padding: 20px; }
+  .dark .dialog { background: oklch(20.5% 0 0); color: #fff; }
+  h2 { margin: 0; font-size: 1.5rem; font-weight: 900; }
+  .stats { margin: 12px 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; font-size: .875rem; font-weight: 700; }
+  .practice { margin: 0 0 8px; text-align: center; font-size: .75rem; color: #737373; }
+  .meta { margin-bottom: 8px; display: flex; justify-content: space-between; font-size: .75rem; text-transform: uppercase; letter-spacing: .05em; }
+  .bar { margin-bottom: 12px; height: 4px; background: #e5e5e5; }
+  .dark .bar { background: #404040; }
+  .bar div { height: 100%; width: 70%; background: var(--violet); }
+  h3 { margin: 12px 0; text-align: center; font-size: 1.125rem; font-weight: 700; }
+  .grid { display: grid; align-items: start; gap: 16px; }
+  @media (min-width: 40rem) { .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .grid > div { min-width: 0; }
+  img { display: block; max-width: 100%; height: auto; margin: 0 auto; max-height: 32dvh; width: 100%; object-fit: contain; }
+  @media (min-width: 40rem) { img { max-height: 52dvh; } }
+  img.inverted { filter: invert(1); }
+  .options { display: grid; gap: 8px; }
+  button { font: inherit; color: inherit; background: transparent; border: 2px solid var(--violet); padding: 8px 12px; font-size: .875rem; font-weight: 700; text-align: left; }
+  .feedback { margin: 8px 0 0; min-height: 20px; text-align: center; font-size: .875rem; font-weight: 700; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+  <div class="game">
+    <div></div>
+    <div class="tiles"><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div></div>
+    <div class="side"></div>
+  </div>
+  <div class="backdrop" id="backdrop">
+    <div class="dialog">
+      <h2>Pop Critique</h2>
+      <div class="stats"><span>Question 2/5</span><span>1 correct</span><span>+12.5K Graphite</span></div>
+      <p class="practice">Practice — simulated payouts. No currency spent or attempts used.</p>
+      <div id="quiz">
+        <div class="meta"><span>Medium</span><span>7.3s</span></div>
+        <div class="bar"><div></div></div>
+        <h3 id="question">What is this artwork’s flavor text?</h3>
+        <div class="grid">
+          <div><img id="art" alt=""></div>
+          <div class="options">
+            <button>Spills more than ink.</button>
+            <button>Frozen tray, fatality pending.</button>
+            <button>Ultimate sub-zero document solution.</button>
+            <button>Angry accident.</button>
+            <button>Just a guy, really.</button>
+          </div>
+        </div>
+        <p class="feedback">&nbsp;</p>
+      </div>
+      <div id="lobby" hidden>
+        <p>Wager 10% of one currency; 1–5 correct earns 1-5x of your wager. Click a currency to start.</p>
+        <div class="options"><button>Graphite</button><button>Ink</button><button>Wax</button></div>
+      </div>
+    </div>
+  </div>
+<script>
+  // scene: { art?: url, dark, inverted, zoom, mode: 'quiz' | 'lobby' | 'none' }
+  window.setScene = async (scene) => {
+    document.documentElement.className = scene.dark ? 'dark' : '';
+    document.documentElement.style.zoom = scene.zoom || 1;
+    document.getElementById('backdrop').hidden = scene.mode === 'none';
+    document.getElementById('quiz').hidden = scene.mode !== 'quiz';
+    document.getElementById('lobby').hidden = scene.mode !== 'lobby';
+    const img = document.getElementById('art');
+    img.className = scene.inverted ? 'inverted' : '';
+    if (scene.question) document.getElementById('question').textContent = scene.question;
+    if (scene.mode === 'quiz') {
+      img.src = scene.art;
+      await img.decode();
+    }
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  };
+</script>
+</body>
+</html>

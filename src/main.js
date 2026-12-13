@@ -1,0 +1,278 @@
+const { app, BrowserWindow, desktopCapturer, ipcMain, screen } = require('electron');
+const fs = require('fs');
+const path = require('path');
+const { loadData } = require('./refs');
+const { analyze, codeAlerts, lg } = require('./strategy');
+const { redrawList } = require('./redraw');
+const { autoUpdater } = require('electron-updater');
+
+const GAME_WINDOW_TITLE = 'Rejected Draft';
+const OVERLAY_TITLE = 'Corrected Draft';
+
+let win = null;
+const boundsFile = () => path.join(app.getPath('userData'), 'window.json');
+
+function savedBounds() {
+  try {
+    const b = JSON.parse(fs.readFileSync(boundsFile(), 'utf8'));
+    // Only reuse the position if it is still on a connected display.
+    const visible = screen.getAllDisplays().some((d) => {
+      const a = d.workArea;
+      return b.x < a.x + a.width - 40 && b.x + b.width > a.x + 40 && b.y >= a.y - 10 && b.y < a.y + a.height - 40;
+    });
+    if (visible) return b;
+  } catch { /* first run */ }
+  const area = screen.getPrimaryDisplay().workArea;
+  return { width: 380, height: 550, x: area.x + area.width - 400, y: area.y + 20 };
+}
+
+function createWindow() {
+  win = new BrowserWindow({
+    ...savedBounds(),
+    minWidth: 300,
+    minHeight: 220,
+    title: OVERLAY_TITLE,
+    icon: path.join(__dirname, '..', 'build', 'icon.png'),
+    frame: false,
+    alwaysOnTop: true,
+    backgroundColor: '#15151a',
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      backgroundThrottling: false, // keep watching while the game has focus
+    },
+  });
+  win.setAlwaysOnTop(true, 'screen-saver');
+  win.setMenuBarVisibility(false);
+  win.loadFile(path.join(__dirname, 'overlay.html'));
+  win.once('ready-to-show', () => win.showInactive());
+  const persist = () => {
+    try { fs.writeFileSync(boundsFile(), JSON.stringify(win.getBounds())); } catch { /* ignore */ }
+  };
+  win.on('moved', persist);
+  win.on('resized', persist);
+  win.on('closed', () => { win = null; });
+}
+
+ipcMain.handle('init', () => {
+  try {
+    const { strategyData: sd, ...rest } = loadData();
+    strategyData = sd;
+    return { ok: true, ...rest };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+});
+
+// Id of the game's window for screen capture, or null when the game is not running.
+ipcMain.handle('find-game', async () => {
+  const sources = await desktopCapturer.getSources({ types: ['window'], thumbnailSize: { width: 0, height: 0 } });
+  const game = sources.find((s) => s.name === GAME_WINDOW_TITLE);
+  return game ? game.id : null;
+});
+
+ipcMain.on('close', () => app.quit());
+ipcMain.on('minimize', () => { if (win) win.minimize(); });
+
+// ---------- Showdown and Meditation cooldowns ----------
+//
+// The game writes its save (base64-encoded JSON) about every 10 seconds, and it records
+// when each cooldown started. The lengths follow the game's own rules:
+//   Showdown:   30 minutes minus one minute per level of the Rapid Showdowns skill
+//   Meditation: the "Meditation Cooldown" value stored in the save, in seconds
+// The save is only ever read here, never written.
+const SHOWDOWN_BASE_MS = 30 * 60 * 1000;
+
+function newestSave() {
+  const root = path.join(app.getPath('appData'), 'Rejected Draft', 'saves');
+  let best = null;
+  for (const dir of fs.readdirSync(root, { withFileTypes: true })) {
+    if (!dir.isDirectory()) continue;
+    for (const name of fs.readdirSync(path.join(root, dir.name))) {
+      if (!/^slot-\d+\.json$/.test(name)) continue;
+      const file = path.join(root, dir.name, name);
+      const mtime = fs.statSync(file).mtimeMs;
+      if (!best || mtime > best.mtime) best = { file, mtime };
+    }
+  }
+  return best;
+}
+
+// The game state from the newest save, or null (no save yet, or caught mid-write).
+function readSaveState() {
+  const save = newestSave();
+  if (!save) return null;
+  saveAgeMs = Date.now() - save.mtime;
+  return JSON.parse(Buffer.from(fs.readFileSync(save.file, 'utf8'), 'base64').toString('utf8')).state;
+}
+
+// ---------- Strategy tab ----------
+// Advice worked out from the save and the game data (see strategy.js). Read-only, like the timers.
+let strategyData = null;
+let lastStrategy = null;
+let saveAgeMs = 0; // how old the save file was at the last read
+
+// Pending-QE and earned-currency readings over the last 40 minutes, for the doubling time on the Strategy tab.
+// Fed by every save read (the timers poll every 5 s even while the tab is closed).
+// Kept on disk too, so restarting the helper keeps the readings (JSON turns -Infinity into null).
+const historyFile = () => path.join(app.getPath('userData'), 'history.json');
+const pendingHistory = [];
+function loadHistory() {
+  try {
+    const neg = (v) => (v === null ? -Infinity : v);
+    const negAll = (o) => Object.fromEntries(Object.entries(o || {}).map(([k, v]) => [k, neg(v)]));
+    const now = Date.now();
+    for (const h of JSON.parse(fs.readFileSync(historyFile(), 'utf8'))) {
+      if (now - h.t > 40 * 60000) continue;
+      pendingHistory.push({ ...h, pendingLog: neg(h.pendingLog), earned: negAll(h.earned), concepts: negAll(h.concepts) });
+    }
+  } catch { /* no saved readings yet */ }
+}
+function saveHistory() {
+  try { fs.writeFileSync(historyFile(), JSON.stringify(pendingHistory)); } catch { /* readings stay in memory */ }
+}
+function recordPending(state) {
+  const now = Date.now();
+  // The game saves about every 10 s while it runs. An old save means it is closed, and
+  // readings taken then would look like a stall.
+  if (saveAgeMs > 90000) return;
+  const last = pendingHistory[pendingHistory.length - 1];
+  if (!last || now - last.t >= 30000) {
+    // Currency earned this Redraw too, for milestone ETAs on the Strategy tab.
+    const earned = Object.fromEntries(Object.entries(state.totalEarnedCurrencies || {}).map(([c, v]) => [c, lg(v)]));
+    // Concept totals, the equipped brushes and stored skips, so the Strategy tab can time brush
+    // swaps from Concept growth measured under one brush with no skip in between.
+    const concepts = Object.fromEntries(Object.entries(state.concepts || {}).map(([c, v]) => [c, lg(v)]));
+    const col = ((state.multiverse || {}).collectibles) || {};
+    pendingHistory.push({ t: now, redrawCount: Number(state.redrawCount) || 0, pendingLog: lg(state.pendingQuintessence),
+      victories: Number(state.redrawVictories) || 0, earned, concepts, brushKey: [...(col.equipped || [])].sort().join('|'),
+      skips: Number(state.timeSkipCharges) || 0 });
+    saveHistory();
+  }
+  while (pendingHistory.length && now - pendingHistory[0].t > 40 * 60000) pendingHistory.shift();
+  recordDeaths(state, now);
+}
+
+// Deaths per sketch. The save only counts deaths in the Redraw as a whole, so each time that
+// count rises it is put down to the sketch being fought at that moment. With saves about 10 s
+// apart this is approximate, which is enough to notice the same sketch killing you repeatedly.
+const deathLog = [];
+let lastDeathCount = null;
+function recordDeaths(state, now) {
+  const redrawCount = Number(state.redrawCount) || 0;
+  const n = Number(state.redrawDeaths) || 0;
+  if (lastDeathCount && lastDeathCount.redrawCount === redrawCount && n > lastDeathCount.n && state.lastEnemyId) {
+    deathLog.push({ t: now, redrawCount, id: state.lastEnemyId, n: n - lastDeathCount.n });
+  }
+  lastDeathCount = { redrawCount, n };
+  while (deathLog.length && now - deathLog[0].t > 30 * 60000) deathLog.shift();
+}
+
+ipcMain.handle('strategy', () => {
+  if (!strategyData) return { ok: false, error: 'Loading the game data…' };
+  try {
+    const state = readSaveState();
+    if (!state) return lastStrategy || { ok: false, error: 'No Rejected Draft save found yet.' };
+    recordPending(state);
+    lastStrategy = { ok: true, ...analyze(state, strategyData, Date.now(), pendingHistory, { deaths: deathLog }), readAt: Date.now() };
+    return lastStrategy;
+  } catch (err) {
+    // A save caught mid-write: keep showing the last good reading.
+    return lastStrategy || { ok: false, error: `Could not read the save: ${err.message}` };
+  }
+});
+
+// ---------- Redraw tab ----------
+// The Rough-and-up sketches rolled in the current Redraw (see redraw.js). Polled every 2 s while
+// the tab is open; the game itself only rewrites the save about every 10 s.
+ipcMain.handle('redraw', () => {
+  if (!strategyData) return { ok: false, error: 'Loading the game data…' };
+  try {
+    const state = readSaveState();
+    if (!state) return { ok: false, error: 'No Rejected Draft save found yet.' };
+    return { ok: true, ...redrawList(state, strategyData.sketchInfo), saveAgeMs, readAt: Date.now() };
+  } catch (err) {
+    return { ok: false, retry: true, error: `Could not read the save: ${err.message}` };
+  }
+});
+
+ipcMain.handle('cooldowns', () => {
+  try {
+    const state = readSaveState();
+    if (!state) return null;
+    recordPending(state);
+    const fund = state.fundamentals || {};
+    const when = (v) => (typeof v === 'number' ? v : null);
+    return {
+      showdown: {
+        unlocked: Boolean(state.showdownUnlocked),
+        start: when(state.showdownCooldownStart),
+        cooldownMs: Math.max(0, SHOWDOWN_BASE_MS - (Number(fund.showdownCooldownReduction) || 0) * 60000),
+      },
+      meditation: {
+        unlocked: Boolean(state.preBattleMeditationUnlocked),
+        start: when(state.meditationCooldownStart),
+        cooldownMs: Math.max(0, (Number(fund.meditationCooldownMax) || 0) * 1000),
+      },
+      // Date-limited secret codes (e.g. Fridays, days divisible by 5) usable today and not yet redeemed.
+      codes: strategyData ? codeAlerts(state, strategyData, Date.now()) : [],
+    };
+  } catch {
+    return null; // no save yet, or caught mid-write; the next poll will retry
+  }
+});
+
+// Flash the taskbar button briefly, e.g. when Showdown becomes available.
+ipcMain.on('attention', () => {
+  if (!win) return;
+  win.flashFrame(true);
+  setTimeout(() => { if (win) win.flashFrame(false); }, 4000);
+});
+
+// With --record, the overlay saves frames it could not match and a log of what it saw,
+// into the project's debug/ folder (the last 40 frames are kept).
+const debugDir = path.join(__dirname, '..', 'debug');
+const debugOn = process.argv.includes('--record');
+let debugCount = 0;
+ipcMain.handle('debug-enabled', () => debugOn);
+ipcMain.on('debug-log', (_e, line) => {
+  if (!debugOn) return;
+  fs.mkdirSync(debugDir, { recursive: true });
+  fs.appendFileSync(path.join(debugDir, 'log.txt'), `${new Date().toISOString()} ${line}\n`);
+});
+ipcMain.on('debug-frame', (_e, png, note) => {
+  if (!debugOn) return;
+  fs.mkdirSync(debugDir, { recursive: true });
+  const name = `frame-${String(debugCount++ % 40).padStart(2, '0')}.png`;
+  fs.writeFileSync(path.join(debugDir, name), Buffer.from(png));
+  fs.appendFileSync(path.join(debugDir, 'log.txt'), `${new Date().toISOString()} saved ${name} ${note || ''}\n`);
+});
+
+// The app used to be called "Pop Critique Companion". Carry its settings (window position,
+// chosen game folder, readings) over the first time it runs under the new name.
+function migrateOldSettings() {
+  const oldDir = path.join(app.getPath('appData'), 'Pop Critique Companion');
+  const newDir = app.getPath('userData');
+  for (const name of ['window.json', 'config.json', 'history.json']) {
+    const from = path.join(oldDir, name);
+    const to = path.join(newDir, name);
+    try {
+      if (fs.existsSync(from) && !fs.existsSync(to)) {
+        fs.mkdirSync(newDir, { recursive: true });
+        fs.copyFileSync(from, to);
+      }
+    } catch { /* start fresh */ }
+  }
+}
+
+// Installed copies check GitHub Releases for a newer version: it downloads in the
+// background, Windows shows a notice, and it installs the next time the app closes.
+function checkForUpdates() {
+  if (!app.isPackaged) return;
+  autoUpdater.checkForUpdatesAndNotify().catch(() => { /* offline or no release yet */ });
+  setInterval(() => autoUpdater.checkForUpdatesAndNotify().catch(() => {}), 4 * 60 * 60 * 1000);
+}
+
+app.setAppUserModelId('com.rcjuicebox.correcteddraft'); // lets Windows show the update notice
+app.whenReady().then(() => { migrateOldSettings(); loadHistory(); createWindow(); checkForUpdates(); });
+app.on('window-all-closed', () => app.quit());

@@ -1,0 +1,51 @@
+# Corrected Draft
+
+A small always-on-top companion card for **Rejected Draft**: Pop Critique answers, plus strategy, brush and skill advice read from your save.
+
+It only ever **reads** your save; it never changes it.
+
+## Install (friends start here)
+
+1. Go to the [latest release](https://github.com/RCJuicebox/corrected-draft/releases/latest) and download `Corrected-Draft-Setup-x.y.z.exe`.
+2. Run it. Windows may warn that the app is unrecognised because it is not signed: choose **More info**, then **Run anyway**.
+3. Start Rejected Draft, then Corrected Draft (Start menu or desktop shortcut).
+
+**Updates are automatic.** The app checks for a new version when it starts (and every few hours), downloads it in the background, and installs it the next time you close it.
+
+The first time it runs, the app reads the sketch data from your own Rejected Draft install (and again after game updates). If it cannot find the game, it asks you to pick the folder that contains `Rejected Draft.exe`.
+
+## Tabs
+
+- **Critique**: open Pop Critique in the game and the answers appear when a question shows up.
+- **Strategy**: what to do next: Concept Milestones to chase or claim, when to Redraw, which sketches you can beat, which Archive skills to buy, which Shop auto-buys to switch off, and the next universes in the Multiverse. Fight odds are simulated from the game's combat rules.
+- **Redraw**: the sketches rolled in the current Redraw.
+- **Brush**: your pending brush, which brush to wear now, and when to swap Concept and QE brushes as the run goes on.
+- **Matrix**: every brush effect: the best you own, what you wear, what the next brush brings, and which effects you are missing.
+- **Presets**: one Brush preset per effect, each with your best brush for it, and which of your in-game presets need changing.
+- **Uni Skills**: the skills the current universe and each cleared universe let you keep through reincarnation, and whether you have bought each one.
+
+### Notes
+
+- The game must be in English for the answer banner; other languages still get the full card.
+- Keep the game window at least about 640 pixels wide.
+- Drag the card by its title bar; it remembers where you put it.
+
+## Development
+
+```
+npm install
+npm start               # run from source
+npm run extract         # refresh data/ from the local game install
+npm run selftest        # matcher self-test (needs data/)
+npm run dist            # build the installer into dist/ without publishing
+npm run pack            # portable zip instead of an installer (no auto-update)
+```
+
+### Publishing an update
+
+```
+npm version patch       # or minor; bumps the version and makes a git tag
+git push --follow-tags
+```
+
+The **Release** GitHub Action builds the installer and publishes it as a release; everyone's installed copy picks it up.
