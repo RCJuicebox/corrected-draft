@@ -503,7 +503,7 @@ function group(id, title, { open = true, hero = false, pills = [], dot = null } 
 
 const KIND_ICONS = {
   do: 'arrow', focus: 'target', farm: 'repeat', have: 'check', ok: 'check',
-  risky: 'alert', missing: 'cross', warn: 'alert', tip: 'bulb', skip: 'dash', locked: 'lock', meter: 'meter',
+  risky: 'alert', missing: 'cross', warn: 'alert', tip: 'bulb', skip: 'dash', locked: 'lock', meter: 'meter', step: 'clock',
 };
 
 // One line of advice: an icon for its kind, a headline, the explanation and an optional progress bar.
@@ -592,12 +592,53 @@ function renderStrategy(result) {
   renderMatrix(result.ok ? result.matrix : null);
 }
 
+// ---------- Time to reset (Brush tab) ----------
+// Minutes until the player's next Redraw, "from now" (counts down) or "into each run" (minutes
+// after each Redraw). The QE plan on the Brush tab optimises brush swaps for that moment.
+
+let reset = prefs.get('reset', null); // { mode, minutes, setAt }
+const resetSetting = () => (reset && reset.minutes > 0 ? reset : null);
+
+function renderResetHint() {
+  const hint = $('reset-hint');
+  const r = resetSetting();
+  if (!r) { hint.textContent = 'Set it to plan brush swaps for the most QE by then.'; return; }
+  if (r.mode === 'run') { hint.replaceChildren('Reset ', el('b', null, `${r.minutes} min`), ' into each run (after each Redraw).'); return; }
+  const at = r.setAt + r.minutes * 60000;
+  const left = Math.round((at - Date.now()) / 60000);
+  hint.replaceChildren(left > 0 ? 'Reset at ' : 'Reset time passed at ', el('b', null, clock(at)), left > 0 ? ` (in ${left} min).` : '. Enter a new time.');
+}
+
+function initReset() {
+  const input = $('reset-min'), mode = $('reset-mode');
+  if (reset) {
+    mode.value = reset.mode === 'run' ? 'run' : 'now';
+    // "From now" shows the minutes still left; once passed, the box clears.
+    const left = reset.mode === 'run' ? reset.minutes : Math.round(reset.minutes - (Date.now() - reset.setAt) / 60000);
+    input.value = left > 0 ? String(left) : '';
+  }
+  let timer = null;
+  const commit = () => {
+    const v = Math.round(Number(input.value));
+    reset = v > 0 ? { mode: mode.value, minutes: v, setAt: Date.now() } : null;
+    prefs.set('reset', reset);
+    renderResetHint();
+    if (activeTab === 'brush') { strategyShown = ''; pollStrategy(); }
+  };
+  input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(commit, 500); });
+  input.addEventListener('change', () => { clearTimeout(timer); commit(); });
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') input.blur(); });
+  mode.addEventListener('change', commit);
+  renderResetHint();
+  setInterval(renderResetHint, 30000);
+}
+
 // The game saves about every 10 seconds; re-read while a tab that uses it is open.
 async function pollStrategy() {
   clearTimeout(strategyTimer);
   if (!READS_SAVE.has(activeTab)) return;
   try {
-    renderStrategy(await api.strategy());
+    renderStrategy(await api.strategy({ reset: resetSetting() }));
   } catch (err) {
     renderStrategy({ ok: false, error: String(err.message || err) });
   }
@@ -902,6 +943,7 @@ function startTimers() {
 
 async function start() {
   startTimers();
+  initReset();
   startUpdates();
   showIdle('Loading the game data…', 'The first run reads the sketches from your Rejected Draft install, which takes a moment.', 'loading');
   // Reopen on the tab used last; it fills in once the game data has loaded.

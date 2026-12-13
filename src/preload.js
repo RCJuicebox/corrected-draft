@@ -12,7 +12,7 @@ contextBridge.exposeInMainWorld('api', {
   installUpdate: () => ipcRenderer.send('install-update'),
   onUpdate: (cb) => ipcRenderer.on('update-status', (_e, status) => cb(status)),
   cooldowns: () => ipcRenderer.invoke('cooldowns'),
-  strategy: () => ipcRenderer.invoke('strategy'),
+  strategy: (opts) => ipcRenderer.invoke('strategy', opts),
   redraw: () => ipcRenderer.invoke('redraw'),
   attention: () => ipcRenderer.send('attention'),
   debugEnabled: () => ipcRenderer.invoke('debug-enabled'),

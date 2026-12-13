@@ -169,13 +169,13 @@ function recordDeaths(state, now) {
   while (deathLog.length && now - deathLog[0].t > 30 * 60000) deathLog.shift();
 }
 
-ipcMain.handle('strategy', () => {
+ipcMain.handle('strategy', (_e, opts) => {
   if (!strategyData) return { ok: false, error: 'Loading the game data…' };
   try {
     const state = readSaveState();
     if (!state) return lastStrategy || { ok: false, error: 'No Rejected Draft save found yet.' };
     recordPending(state);
-    lastStrategy = { ok: true, ...analyze(state, strategyData, Date.now(), pendingHistory, { deaths: deathLog }), readAt: Date.now(), saveAgeMs };
+    lastStrategy = { ok: true, ...analyze(state, strategyData, Date.now(), pendingHistory, { deaths: deathLog, reset: (opts && opts.reset) || null }), readAt: Date.now(), saveAgeMs };
     return lastStrategy;
   } catch (err) {
     // A save caught mid-write: keep showing the last good reading.

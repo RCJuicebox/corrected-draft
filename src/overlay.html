@@ -161,6 +161,18 @@
   </section>
 
   <section class="panel scroll" id="tab-brush" hidden>
+    <div class="reset-bar">
+      <label class="reset-label" for="reset-min"><span data-icon="clock"></span>Time to reset</label>
+      <div class="reset-fields">
+        <input id="reset-min" type="number" min="1" max="100000" step="1" placeholder="—" inputmode="numeric" aria-label="Minutes until your reset">
+        <span class="reset-unit">min</span>
+        <select id="reset-mode" aria-label="Counted from">
+          <option value="now">from now</option>
+          <option value="run">into each run</option>
+        </select>
+      </div>
+      <p class="reset-hint" id="reset-hint">Set it to plan brush swaps for the most QE by then.</p>
+    </div>
     <p class="empty-line" id="brush-empty">Reading your save…</p>
     <div id="brush-body"></div>
   </section>

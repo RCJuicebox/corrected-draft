@@ -7,6 +7,7 @@
 
 const crypto = require('crypto');
 const { simulate, scaleEnemy } = require('./combat');
+const { planBrushes } = require('./brushplan');
 
 // ---------- community knowledge (KuzziGames Discord, read November 2026) ----------
 
@@ -222,6 +223,7 @@ function analyze(state, data, now = Date.now(), history = [], events = {}) {
   const ctx = buildContext(state, data, now, history);
   ctx.history = history || [];
   ctx.deaths = (events.deaths || []).filter((d) => d.redrawCount === ctx.redrawCount && now - d.t <= DEATH_WINDOW_MS);
+  ctx.reset = events.reset || null;
   const sections = [];
   const run = (title, fn, opts = {}) => {
     try {
@@ -246,6 +248,7 @@ function analyze(state, data, now = Date.now(), history = [], events = {}) {
   run('Shop auto-buy', shop);
   run('Multiverse', multiverse);
   // The Brush tab.
+  run('QE plan to your reset', qePlan, { tab: 'brush' });
   run('Pending brush', nextBrush, { tab: 'brush' });
   run('Brush tier chances', brushTierChances, { tab: 'brush' });
   // The Presets tab.
@@ -1450,6 +1453,108 @@ function brushTimingItem(ctx, brushes, equipped, tail) {
     sub: `Swap plan at your current Concept totals: ${sched}. A Concept brush only multiplies what its link adds from now on, and that takes time to trickle down past the Concepts already built, so higher links pay early and a QE brush pays at the end.${tail}` };
 }
 
+// ---- QE plan to your reset ----
+// Which brush (or pair, with the second hand) to wear when, to have the most pending QE at the
+// reset time you set on the Brush tab. brushplan.js simulates the Concept chain with the game's
+// own formulas from the save, so it needs no readings first.
+
+// Minutes until the reset, and how it was chosen.
+function resetHorizon(ctx) {
+  const r = ctx.reset;
+  const sinceRedraw = ctx.state.lastRedrawTime ? (ctx.now - ctx.state.lastRedrawTime) / 60000 : ctx.runMinutes;
+  if (r && Number(r.minutes) > 0) {
+    if (r.mode === 'run') {
+      return { minutes: Number(r.minutes) - sinceRedraw, set: true, label: `${fmtSecs(Number(r.minutes) * 60)} into each run` };
+    }
+    return { minutes: Number(r.minutes) - (ctx.now - (Number(r.setAt) || ctx.now)) / 60000, set: true, label: 'the time you set' };
+  }
+  const perm = permanentMilestoneInReach(ctx);
+  if (perm) return { minutes: perm.eta, set: false, label: `right after ${perm.currency} Milestone ${perm.level}` };
+  return { minutes: redrawAdvice(ctx).now ? 5 : Math.max(60, ctx.runMinutes), set: false, label: 'a guess' };
+}
+
+// Milestones the plan counts on: every level already earned (claim them now), then the next one
+// if it should come before the reset at the current earning rate. Milestones come from currency
+// earned in battles and generators, so the brushes on this plan don't move them.
+function milestoneEvents(ctx, minutes) {
+  const out = [];
+  for (const c of ctx.chain) {
+    if (c.index >= ctx.cut) continue;
+    let level = c.milestone;
+    while (ctx.thresholds[level] !== undefined && c.earnedLog >= ctx.thresholds[level] - 1e-9) level++;
+    if (level > c.milestone) out.push({ currency: c.currency, level, atMin: 0 });
+    const thr = ctx.thresholds[level];
+    if (thr === undefined) continue;
+    const eta = etaMinutes(ctx, c.currency, thr);
+    if (eta !== null && eta > 0 && eta < minutes) out.push({ currency: c.currency, level: level + 1, atMin: eta });
+  }
+  return out;
+}
+
+const clockAt = (now, min) => new Date(now + min * 60000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+const ratioText = (dLog) => (dLog < 0.0004 ? 'the same as' : dLog < 1 ? `×${Math.pow(10, dLog).toFixed(dLog < 0.04 ? 3 : 2)}` : `×${fmtLog(dLog)}`);
+
+function qePlan(ctx) {
+  const col = ctx.mv.collectibles || {};
+  const all = col.brushes || [];
+  if (!ctx.universe) return [];
+  const h = resetHorizon(ctx);
+  const items = [];
+  if (h.set && h.minutes <= 0) {
+    items.push({ kind: 'note', text: ctx.reset.mode === 'run' ? `This run is past your reset time (${h.label}).` : 'Your reset time has passed.',
+      sub: ctx.reset.mode === 'run' ? 'The plan starts again after your next Redraw.' : 'Set a new time above to plan the next stretch.' });
+    return items;
+  }
+  const minutes = Math.max(1, h.minutes);
+  const hands = (ctx.mv.firstClearPerkIds || []).includes('second-brush-slot') ? 2 : 1;
+  const brushes = all.map((b, i) => ({ id: b.id, name: matrixBrushName(b, i), effects: b.effects || {}, bad: b.toBeRecycled })).filter((b) => !b.bad);
+  const events = milestoneEvents(ctx, minutes);
+  const plan = planBrushes({ state: ctx.state, currencies: ctx.currencies, universe: ctx.universe, brushes, hands, equippedIds: col.equipped || [], minutes, milestoneEvents: events });
+  if (!plan) {
+    items.push({ kind: 'skip', text: 'No QE to plan for yet.', sub: 'Pending QE comes from Graphite Concepts once Graphite reaches Milestone 1.' });
+    return items;
+  }
+  ctx.qePlan = plan;
+  const presets = col.presets || [];
+  const presetFor = (ids) => {
+    const i = presets.findIndex((p) => (p.brushIds || []).length === ids.length && ids.every((id) => p.brushIds.includes(id)));
+    return i < 0 ? '' : ` · preset ${i + 1}${presets[i].name ? ` “${presets[i].name}”` : ''}`;
+  };
+  const relevantText = (fx) => Object.entries(fx).map(([k, v]) => effectText(k, Number(Number(v).toPrecision(4)))).join(' + ') || 'no QE effect';
+  const setName = (seg) => (seg.names.length ? seg.names.join(' + ') : 'no brush');
+  const nowSet = new Set(col.equipped || []);
+  const first = plan.segments[0];
+  const wearing = first.ids.length === nowSet.size && first.ids.every((id) => nowSet.has(id));
+  const until = plan.segments.length > 1 ? `until ${clockAt(ctx.now, first.toMin)} (${fmtSecs(first.toMin * 60)})` : 'until your reset';
+  const horizonText = `Reset at ${clockAt(ctx.now, minutes)}, in ${fmtSecs(minutes * 60)}${h.set ? '' : ` (${h.label}: set your reset time above)`}.`;
+  if (plan.brushesLocked) {
+    items.push({ kind: 'skip', text: 'Brushes can’t be changed in this universe.', sub: horizonText });
+  } else {
+    items.push({ kind: wearing ? 'ok' : 'do', text: wearing ? `Right brush now: ${setName(first)}, ${until}` : `Wear ${setName(first)} now, ${until}`,
+      sub: `${relevantText(first.effects)}${presetFor(first.ids)}.${ctx.reset && ctx.reset.mode === 'now' ? '' : ` ${horizonText}`}` });
+  }
+  // The swap schedule.
+  if (plan.segments.length > 1) {
+    for (const seg of plan.segments) {
+      items.push({ kind: 'step', text: `${clockAt(ctx.now, seg.fromMin)} – ${seg.toMin >= minutes - 1e-9 ? 'reset' : clockAt(ctx.now, seg.toMin)} · ${setName(seg)}`,
+        sub: `${relevantText(seg.effects)}${presetFor(seg.ids)} · ${fmtSecs((seg.toMin - seg.fromMin) * 60)}` });
+    }
+  }
+  // What it is worth.
+  const gainLog = (endLog) => (endLog > plan.pendingNowLog ? endLog + Math.log10(1 - Math.pow(10, plan.pendingNowLog - endLog)) : -Infinity);
+  const planGain = gainLog(plan.planEndLog);
+  const cmp = [];
+  const vsNow = plan.planRawLog - plan.current.rawLog;
+  cmp.push(`${ratioText(vsNow)} vs keeping ${plan.current.names.join(' + ') || 'no brush'} on (+${fmtLog(gainLog(plan.current.endLog))})`);
+  if (plan.segments.length > 1) cmp.push(`${ratioText(plan.planRawLog - plan.bestConstant.rawLog)} vs the best single choice, ${plan.bestConstant.names.join(' + ')}, all the way (+${fmtLog(gainLog(plan.bestConstant.endLog))})`);
+  const claim = plan.milestones.filter((e) => e.atMin === 0).map((e) => `${e.currency} M${e.level}`);
+  const later = plan.milestones.filter((e) => e.atMin > 0).map((e) => `${e.currency} M${e.level} at ~${clockAt(ctx.now, e.atMin)}`);
+  const ms = [...(claim.length ? [`claiming ${claim.join(', ')} now (they're ready)`] : []), ...later.map((t) => `reaching ${t}`)];
+  items.push({ kind: 'meter', text: `+${fmtLog(planGain)} QE by the reset (${fmtLog(plan.planEndLog)} pending)`,
+    sub: `That's ${cmp.join('; ')}.${ms.length ? ` Assumes ${ms.join(' and ')}${later.length ? ' (at your current earning rate)' : ''}.` : ''} Worked out with the game’s own Concept and softcap math from your save; QE from other sources and Temporal Skips are not included.` });
+  return items;
+}
+
 // Brushes another brush fully covers: every effect it has, the other has at least as strong.
 // With the second hand (Ambidextrous) a brush is only spare once two others cover it, since
 // both hands can then hold something at least as good. Equipped and Locked brushes are skipped.
@@ -1505,6 +1610,11 @@ function brushAdvice(ctx) {
       sub: `${picks.map((p) => `best ${effectText(p.key, p.best.value)} (Tier ${ROMAN[p.best.brush.tier]}: ${brushText(p.best.brush)})`).join('; ')}. You have ${eqText} equipped. Reward brushes multiply battle rewards of that currency; Concept brushes its Concept production.${deadText}` };
   }
   const toolNext = tool ? ` When the next Redraw starts, switch to your best ${tool.cur} brush until the Artist tool is bought.` : '';
+  // The QE plan section says which brush to wear and when; here only what it doesn't cover.
+  if (ctx.qePlan) {
+    const notes = `${deadText}${toolNext}`.trim();
+    return notes ? { kind: 'tip', text: 'Brush notes', sub: notes } : { kind: 'ok', text: 'See the QE plan above for which brush to wear and when.' };
+  }
   const timed = brushTimingItem(ctx, brushes, equipped, `${deadText}${toolNext}`);
   if (timed) return timed;
   const keys = qeKeys(ctx);

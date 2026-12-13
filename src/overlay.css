@@ -539,3 +539,19 @@ button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); 
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
   pointer-events: none;
 }
+
+/* Brush tab: time to reset */
+.reset-bar { margin: 0 0 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--r-md, 10px); background: var(--surface-2); display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.reset-label { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; flex: 1 1 auto; }
+.reset-label .ico { width: 15px; height: 15px; color: var(--accent); }
+.reset-fields { display: flex; align-items: center; gap: 6px; flex: none; }
+.reset-fields input, .reset-fields select {
+  height: 28px; border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--surface);
+  color: var(--text); font: inherit; font-size: 13px; padding: 0 8px;
+}
+.reset-fields input { width: 64px; text-align: right; font-variant-numeric: tabular-nums; }
+.reset-fields input::-webkit-inner-spin-button, .reset-fields input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+.reset-fields input:focus, .reset-fields select:focus { outline: none; border-color: var(--accent); }
+.reset-unit { color: var(--text-2); font-size: 12.5px; }
+.reset-hint { flex-basis: 100%; margin: 0; color: var(--text-2); font-size: 12px; line-height: 1.45; }
+.reset-hint b { color: var(--text); font-weight: 600; }

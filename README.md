@@ -19,7 +19,7 @@ The first time it runs, the app reads the sketch data from your own Rejected Dra
 - **Critique**: open Pop Critique in the game and the answers appear when a question shows up.
 - **Strategy**: what to do next: Concept Milestones to chase or claim, when to Redraw, which sketches you can beat, which Archive skills to buy, which Shop auto-buys to switch off, and the next universes in the Multiverse. Fight odds are simulated from the game's combat rules.
 - **Redraw**: the sketches rolled in the current Redraw.
-- **Brush**: your pending brush, which brush to wear now, and when to swap Concept and QE brushes as the run goes on.
+- **Brush**: enter your **time to reset** (minutes from now, or into each run) and get the brush swap schedule that leaves the most QE at that moment, with clock times, matching in-game presets and the gain over wearing one brush. It uses the game's own Concept and softcap math, so it works straight away. Also your pending brush and tier chances.
 - **Matrix**: every brush effect: the best you own, what you wear, what the next brush brings, and which effects you are missing.
 - **Presets**: one Brush preset per effect, each with your best brush for it, and which of your in-game presets need changing.
 - **Uni Skills**: the skills the current universe and each cleared universe let you keep through reincarnation, and whether you have bought each one.

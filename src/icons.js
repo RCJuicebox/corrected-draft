@@ -27,6 +27,7 @@ const ICONS = {
   lock: '<rect x="5" y="11" width="14" height="9.5" rx="2"/><path d="M8.5 11V8a3.5 3.5 0 0 1 7 0v3"/>',
   dash: '<path d="M7 12h10"/>',
   meter: '<path d="M5 19v-5M10 19V10M15 19v-7M20 19V5"/>',
+  clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
   // Misc
   chevron: '<path d="M9.5 6l6 6-6 6"/>',
   copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/>',
