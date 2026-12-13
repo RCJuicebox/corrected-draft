@@ -11,8 +11,7 @@
     <span class="brand"><span class="brand-mark" aria-hidden="true"></span><span class="brand-name">Corrected Draft</span></span>
     <span class="status" id="status-pill"><span class="dot" id="dot"></span><span id="status">Starting…</span></span>
     <span class="spacer"></span>
-    <button class="icon-btn" id="text-size" title="Text size (Ctrl + / Ctrl −)" aria-label="Text size"><span class="aa">Aa</span></button>
-    <button class="icon-btn" id="pin" title="Keep on top of the game" aria-label="Keep on top" aria-pressed="true" data-icon="pin"></button>
+    <button class="icon-btn" id="settings-btn" title="Settings" aria-label="Settings" aria-expanded="false" data-icon="sliders"></button>
     <button class="icon-btn" id="minimize" title="Minimize" aria-label="Minimize" data-icon="minus"></button>
     <button class="icon-btn close" id="close" title="Close" aria-label="Close" data-icon="x"></button>
   </header>
@@ -24,6 +23,53 @@
     <button class="tab" role="tab" data-tab="brushes" data-icon="brush"><span>Brushes</span></button>
     <button class="tab" role="tab" data-tab="uni" data-icon="star"><span>Skills</span></button>
   </nav>
+
+  <!-- Settings, opened from the title bar -->
+  <div class="popover" id="settings" role="dialog" aria-label="Settings" hidden>
+    <div class="pop-row">
+      <div class="pop-text">
+        <div class="pop-title">Automatic updates</div>
+        <div class="pop-sub">Checks for a new version every hour and downloads it in the background. You choose when to restart.</div>
+      </div>
+      <button class="switch" id="auto-update" role="switch" aria-checked="false" aria-label="Automatic updates"><span></span></button>
+    </div>
+    <div class="pop-status">
+      <span id="update-text">Version …</span>
+      <button class="chip-btn" id="update-action">Check now</button>
+    </div>
+    <div class="pop-sep"></div>
+    <div class="pop-row">
+      <div class="pop-text">
+        <div class="pop-title">Keep on top of the game</div>
+        <div class="pop-sub">The card stays above other windows.</div>
+      </div>
+      <button class="switch" id="pin" role="switch" aria-checked="true" aria-label="Keep on top"><span></span></button>
+    </div>
+    <div class="pop-row">
+      <div class="pop-text">
+        <div class="pop-title">Text size</div>
+        <div class="pop-sub">Also Ctrl + and Ctrl −, Ctrl 0 to reset.</div>
+      </div>
+      <div class="stepper">
+        <button id="zoom-out" aria-label="Smaller text">−</button>
+        <span id="zoom-value">100%</span>
+        <button id="zoom-in" aria-label="Larger text">+</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Update offer / update ready -->
+  <div class="notice" id="notice" hidden>
+    <div class="notice-icon" id="notice-icon"></div>
+    <div class="notice-text">
+      <div class="notice-title" id="notice-title"></div>
+      <div class="notice-sub" id="notice-sub"></div>
+    </div>
+    <div class="notice-actions">
+      <button class="btn primary" id="notice-yes"></button>
+      <button class="btn" id="notice-no"></button>
+    </div>
+  </div>
 
   <!-- Under the Brushes tab -->
   <div class="subtabs" id="subtabs" role="tablist" aria-label="Brushes" hidden>

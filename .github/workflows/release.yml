@@ -1,8 +1,12 @@
 # Builds the Windows installer and publishes it as a GitHub Release when a version tag is pushed.
-# Installed copies of the app see the new release and update themselves.
+# Copies with automatic updates turned on see the new release and update themselves.
 #
-#   npm version patch      (bumps package.json and creates the tag, e.g. v0.2.1)
+#   npm version patch      (bumps package.json and creates the tag, e.g. v0.3.1)
 #   git push --follow-tags
+#
+# electron-builder only builds here; the release is created in one step afterwards with gh.
+# (Letting electron-builder publish uploads files in parallel, and each upload can create its
+# own release for the same tag, which splits the files and confuses the updater.)
 name: Release
 
 on:
@@ -22,6 +26,14 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npm run release
+      - run: npm run dist
+      - name: Publish release
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          gh release create "$GITHUB_REF_NAME" --title "$version" --generate-notes \
+            "dist/Corrected-Draft-Setup-$version.exe" \
+            "dist/Corrected-Draft-Setup-$version.exe.blockmap" \
+            "dist/latest.yml"

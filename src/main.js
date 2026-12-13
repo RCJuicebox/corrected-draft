@@ -266,14 +266,46 @@ function migrateOldSettings() {
   }
 }
 
-// Installed copies check GitHub Releases for a newer version: it downloads in the
-// background, Windows shows a notice, and it installs the next time the app closes.
-function checkForUpdates() {
-  if (!app.isPackaged) return;
-  autoUpdater.checkForUpdatesAndNotify().catch(() => { /* offline or no release yet */ });
-  setInterval(() => autoUpdater.checkForUpdatesAndNotify().catch(() => {}), 4 * 60 * 60 * 1000);
+// ---------- Automatic updates (opt-in) ----------
+// Off until the user turns it on (the overlay asks once, and Settings has the switch). When on,
+// it checks GitHub Releases now and every hour; a newer version downloads in the background and
+// the overlay shows a banner to restart into it. A downloaded update also installs by itself the
+// next time the app closes. "Check now" in Settings works with the switch off too.
+autoUpdater.autoDownload = true;
+autoUpdater.autoInstallOnAppQuit = true;
+const UPDATE_EVERY_MS = 60 * 60 * 1000;
+let updateTimer = null;
+let updateState = { state: 'idle' };
+
+function sendUpdate(next) {
+  updateState = { ...next, at: Date.now() };
+  if (win) win.webContents.send('update-status', updateState);
+}
+autoUpdater.on('checking-for-update', () => sendUpdate({ state: 'checking' }));
+autoUpdater.on('update-available', (info) => sendUpdate({ state: 'downloading', version: info.version, percent: 0 }));
+autoUpdater.on('download-progress', (p) => sendUpdate({ state: 'downloading', version: updateState.version, percent: p.percent }));
+autoUpdater.on('update-not-available', () => sendUpdate({ state: 'current' }));
+autoUpdater.on('update-downloaded', (info) => sendUpdate({ state: 'ready', version: info.version }));
+autoUpdater.on('error', (err) => sendUpdate({ state: 'error', error: String((err && err.message) || err).split(/\r?\n/)[0] }));
+
+function checkForUpdate() {
+  if (!app.isPackaged) { sendUpdate({ state: 'dev' }); return; }
+  if (updateState.state === 'ready' || updateState.state === 'downloading' || updateState.state === 'checking') return;
+  autoUpdater.checkForUpdates().catch(() => { /* reported through the error event */ });
 }
 
-app.setAppUserModelId('com.rcjuicebox.correcteddraft'); // lets Windows show the update notice
-app.whenReady().then(() => { migrateOldSettings(); loadHistory(); createWindow(); checkForUpdates(); });
+ipcMain.handle('update-info', () => ({ version: app.getVersion(), packaged: app.isPackaged, ...updateState }));
+ipcMain.on('set-auto-update', (_e, on) => {
+  clearInterval(updateTimer);
+  updateTimer = null;
+  if (!on) return;
+  checkForUpdate();
+  updateTimer = setInterval(checkForUpdate, UPDATE_EVERY_MS);
+});
+ipcMain.on('check-update', () => checkForUpdate());
+// Installs silently and starts the new version.
+ipcMain.on('install-update', () => { if (updateState.state === 'ready') autoUpdater.quitAndInstall(true, true); });
+
+app.setAppUserModelId('com.rcjuicebox.correcteddraft'); // matches the installer's shortcuts (taskbar grouping)
+app.whenReady().then(() => { migrateOldSettings(); loadHistory(); createWindow(); });
 app.on('window-all-closed', () => app.quit());

@@ -47,33 +47,144 @@ function toast(text) {
 $('close').addEventListener('click', () => api.close());
 $('minimize').addEventListener('click', () => api.minimize());
 
+// ---------- Settings (title bar button) ----------
+
+const settings = $('settings');
+function openSettings(open) {
+  settings.hidden = !open;
+  $('settings-btn').setAttribute('aria-expanded', String(open));
+  if (open) renderUpdateStatus();
+}
+$('settings-btn').addEventListener('click', (e) => { e.stopPropagation(); openSettings(settings.hidden); });
+document.addEventListener('click', (e) => { if (!settings.hidden && !settings.contains(e.target)) openSettings(false); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') openSettings(false); });
+
+function setSwitch(node, on) { node.setAttribute('aria-checked', String(on)); }
+
+// Text size.
 const ZOOMS = [0.85, 0.95, 1, 1.1, 1.25, 1.4];
-let zoomIndex = Math.max(0, ZOOMS.indexOf(prefs.get('zoom', 1)));
-if (ZOOMS[zoomIndex] === undefined) zoomIndex = 2;
-function applyZoom(announce) {
+let zoomIndex = ZOOMS.indexOf(prefs.get('zoom', 1));
+if (zoomIndex < 0) zoomIndex = ZOOMS.indexOf(1);
+function applyZoom(step, announce) {
+  zoomIndex = step === 0 ? ZOOMS.indexOf(1) : Math.max(0, Math.min(ZOOMS.length - 1, zoomIndex + (step || 0)));
   document.documentElement.style.zoom = String(ZOOMS[zoomIndex]);
   prefs.set('zoom', ZOOMS[zoomIndex]);
+  $('zoom-value').textContent = `${Math.round(ZOOMS[zoomIndex] * 100)}%`;
   if (announce) toast(`Text size ${Math.round(ZOOMS[zoomIndex] * 100)}%`);
 }
-applyZoom(false);
-$('text-size').addEventListener('click', () => { zoomIndex = (zoomIndex + 1) % ZOOMS.length; applyZoom(true); });
+applyZoom(null, false);
+$('zoom-in').addEventListener('click', () => applyZoom(1, false));
+$('zoom-out').addEventListener('click', () => applyZoom(-1, false));
 document.addEventListener('keydown', (e) => {
   if (!e.ctrlKey) return;
-  if (e.key === '=' || e.key === '+') { zoomIndex = Math.min(ZOOMS.length - 1, zoomIndex + 1); applyZoom(true); e.preventDefault(); }
-  else if (e.key === '-') { zoomIndex = Math.max(0, zoomIndex - 1); applyZoom(true); e.preventDefault(); }
-  else if (e.key === '0') { zoomIndex = ZOOMS.indexOf(1); applyZoom(true); e.preventDefault(); }
+  if (e.key === '=' || e.key === '+') { applyZoom(1, true); e.preventDefault(); }
+  else if (e.key === '-') { applyZoom(-1, true); e.preventDefault(); }
+  else if (e.key === '0') { applyZoom(0, true); e.preventDefault(); }
 });
 
+// Always on top.
 let pinned = prefs.get('pinned', true);
-function applyPin(announce) {
-  $('pin').setAttribute('aria-pressed', String(pinned));
-  $('pin').title = pinned ? 'On top of the game (click to unpin)' : 'Not on top (click to keep on top of the game)';
+function applyPin() {
+  setSwitch($('pin'), pinned);
   api.setPinned(pinned);
   prefs.set('pinned', pinned);
-  if (announce) toast(pinned ? 'Stays on top of the game' : 'No longer on top');
 }
-applyPin(false);
-$('pin').addEventListener('click', () => { pinned = !pinned; applyPin(true); });
+applyPin();
+$('pin').addEventListener('click', () => { pinned = !pinned; applyPin(); });
+
+// ---------- Updates ----------
+// Opt-in: null = not asked yet, then true or false. While on, the main process checks every
+// hour and downloads a newer version; when it is ready, a banner offers to restart into it.
+
+let autoUpdate = prefs.get('autoUpdate', null);
+let update = { state: 'idle', version: '' }; // latest status from the main process
+let appVersion = '';
+let packaged = false;
+let dismissedReady = ''; // version whose "ready" banner was put off with Later (this session)
+
+function setAutoUpdate(on) {
+  autoUpdate = on;
+  prefs.set('autoUpdate', on);
+  setSwitch($('auto-update'), on === true);
+  api.setAutoUpdate(on === true);
+  renderNotice();
+  renderUpdateStatus();
+}
+$('auto-update').addEventListener('click', () => setAutoUpdate(autoUpdate !== true));
+
+const clock = (t) => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+
+function renderUpdateStatus() {
+  const box = $('update-text').parentElement;
+  const text = $('update-text');
+  const action = $('update-action');
+  const v = appVersion ? `Version ${appVersion}` : 'Version …';
+  box.className = 'pop-status';
+  action.hidden = false;
+  action.textContent = 'Check now';
+  switch (update.state) {
+    case 'checking': text.textContent = 'Checking for updates…'; action.hidden = true; break;
+    case 'downloading': text.textContent = `Downloading version ${update.version}… ${Math.round(update.percent || 0)}%`; action.hidden = true; break;
+    case 'ready': text.textContent = `Version ${update.version} is ready to install`; action.textContent = 'Restart now'; box.classList.add('ready'); break;
+    case 'current': text.textContent = `${v} · up to date (checked ${clock(update.at)})`; break;
+    case 'error': text.textContent = 'Couldn’t check for updates. Are you offline?'; action.textContent = 'Try again'; box.classList.add('error'); break;
+    case 'dev': text.textContent = `${v} · running from source, so updates are off`; action.hidden = true; break;
+    default: text.textContent = autoUpdate === true ? `${v} · checks every hour` : `${v} · automatic updates are off`;
+  }
+}
+$('update-action').addEventListener('click', () => {
+  if (update.state === 'ready') api.installUpdate();
+  else api.checkUpdate();
+});
+
+// The banner under the tabs: either the one-time offer, or "update ready".
+let noticeMode = '';
+function renderNotice() {
+  const ready = update.state === 'ready' && update.version !== dismissedReady;
+  const offer = !ready && autoUpdate === null && packaged;
+  const mode = ready ? 'ready' : offer ? 'offer' : '';
+  $('notice').hidden = !mode;
+  if (mode === noticeMode && mode !== 'ready') return;
+  noticeMode = mode;
+  if (!mode) return;
+  $('notice').className = `notice ${mode}`;
+  $('notice-icon').replaceChildren(icon(ready ? 'sparkle' : 'download'));
+  if (ready) {
+    $('notice-title').textContent = `Update ready: version ${update.version}`;
+    $('notice-sub').textContent = 'Restart to use it now, or it installs when you close the app.';
+    $('notice-yes').textContent = 'Restart now';
+    $('notice-no').textContent = 'Later';
+  } else {
+    $('notice-title').textContent = 'Keep Corrected Draft up to date?';
+    $('notice-sub').textContent = 'Checks for a new version every hour and downloads it in the background. You can change this in Settings.';
+    $('notice-yes').textContent = 'Turn on';
+    $('notice-no').textContent = 'Not now';
+  }
+}
+$('notice-yes').addEventListener('click', () => {
+  if (noticeMode === 'ready') api.installUpdate();
+  else { setAutoUpdate(true); toast('Automatic updates on'); }
+});
+$('notice-no').addEventListener('click', () => {
+  if (noticeMode === 'ready') { dismissedReady = update.version; renderNotice(); }
+  else { setAutoUpdate(false); toast('You can turn updates on in Settings'); }
+});
+
+api.onUpdate((status) => {
+  update = status;
+  renderUpdateStatus();
+  renderNotice();
+});
+
+async function startUpdates() {
+  try {
+    const info = await api.updateInfo();
+    appVersion = info.version;
+    packaged = info.packaged;
+    if (info.state) update = info;
+  } catch { /* shown as Version … */ }
+  setAutoUpdate(autoUpdate);
+}
 
 function setStatus(kind, text) {
   $('status-pill').className = `status ${kind}`;
@@ -791,6 +902,7 @@ function startTimers() {
 
 async function start() {
   startTimers();
+  startUpdates();
   showIdle('Loading the game data…', 'The first run reads the sketches from your Rejected Draft install, which takes a moment.', 'loading');
   // Reopen on the tab used last; it fills in once the game data has loaded.
   selectTab(prefs.get('tab', 'critique'));

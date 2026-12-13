@@ -16,7 +16,6 @@
     "selftest": "electron test/selftest.js",
     "replay": "electron test/replay.js",
     "dist": "electron-builder --win --publish never",
-    "release": "electron-builder --win --publish always",
     "pack": "node scripts/pack.js"
   },
   "dependencies": {
