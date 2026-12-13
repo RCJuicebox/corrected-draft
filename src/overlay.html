@@ -7,141 +7,152 @@
   <link rel="stylesheet" href="overlay.css">
 </head>
 <body>
-  <header>
-    <span class="dot" id="dot"></span>
-    <span class="title">Corrected Draft</span>
-    <span class="status" id="status">Starting…</span>
-    <button id="minimize" title="Minimize" aria-label="Minimize">–</button>
-    <button id="close"title="Close" aria-label="Close">✕</button>
+  <header class="titlebar">
+    <span class="brand"><span class="brand-mark" aria-hidden="true"></span><span class="brand-name">Corrected Draft</span></span>
+    <span class="status" id="status-pill"><span class="dot" id="dot"></span><span id="status">Starting…</span></span>
+    <span class="spacer"></span>
+    <button class="icon-btn" id="text-size" title="Text size (Ctrl + / Ctrl −)" aria-label="Text size"><span class="aa">Aa</span></button>
+    <button class="icon-btn" id="pin" title="Keep on top of the game" aria-label="Keep on top" aria-pressed="true" data-icon="pin"></button>
+    <button class="icon-btn" id="minimize" title="Minimize" aria-label="Minimize" data-icon="minus"></button>
+    <button class="icon-btn close" id="close" title="Close" aria-label="Close" data-icon="x"></button>
   </header>
 
-  <nav class="tabs" role="tablist">
-    <button id="tab-btn-critique" class="tab active" role="tab" data-tab="critique">Critique</button>
-    <button id="tab-btn-strategy" class="tab" role="tab" data-tab="strategy">Strategy</button>
-    <button id="tab-btn-redraw" class="tab" role="tab" data-tab="redraw">Redraw</button>
-    <button id="tab-btn-brush" class="tab" role="tab" data-tab="brush">Brush</button>
-    <button id="tab-btn-matrix" class="tab" role="tab" data-tab="matrix">Matrix</button>
-    <button id="tab-btn-presets" class="tab" role="tab" data-tab="presets">Presets</button>
-    <button id="tab-btn-uni" class="tab" role="tab" data-tab="uni">Uni Skills</button>
+  <nav class="tabs" role="tablist" aria-label="Sections">
+    <button class="tab active" role="tab" data-tab="critique" data-icon="picture"><span>Critique</span></button>
+    <button class="tab" role="tab" data-tab="strategy" data-icon="plan"><span>Plan</span></button>
+    <button class="tab" role="tab" data-tab="redraw" data-icon="dice"><span>Redraw</span></button>
+    <button class="tab" role="tab" data-tab="brushes" data-icon="brush"><span>Brushes</span></button>
+    <button class="tab" role="tab" data-tab="uni" data-icon="star"><span>Skills</span></button>
   </nav>
 
-  <div class="tab-panel" id="tab-critique">
-  <main id="idle" class="idle">
-    <p id="idle-text">Starting…</p>
-    <p class="hint" id="idle-hint"></p>
-  </main>
+  <!-- Under the Brushes tab -->
+  <div class="subtabs" id="subtabs" role="tablist" aria-label="Brushes" hidden>
+    <button class="subtab" data-sub="brush">Advice</button>
+    <button class="subtab" data-sub="matrix">Effects</button>
+    <button class="subtab" data-sub="presets">Presets</button>
+  </div>
 
-  <main id="card" class="card" hidden>
-    <div class="answer" id="answer" hidden>
-      <div class="label" id="answer-q"></div>
-      <div class="answer-text" id="answer-text"></div>
-      <div class="sub" id="answer-sub"></div>
+  <!-- Above every tab that reads the save -->
+  <div class="savebar" id="savebar" hidden>
+    <span class="savebar-text" id="savebar-text">Reading your save…</span>
+    <button class="chip-btn" id="details-toggle" title="Show or hide the explanation under each line">Details</button>
+    <button class="chip-btn" id="collapse-all" title="Close every section">Collapse</button>
+  </div>
+
+  <section class="panel" id="tab-critique">
+    <div class="empty" id="idle">
+      <div class="empty-icon" id="idle-icon" data-icon="picture"></div>
+      <h2 id="idle-text">Starting…</h2>
+      <p id="idle-hint"></p>
     </div>
-    <div class="top">
-      <img id="art" alt="">
-      <div class="who">
-        <div data-q="name">
-          <div class="label">Name</div>
-          <div class="name" id="name"></div>
+
+    <div class="quiz" id="card" hidden>
+      <div class="answer" id="answer" hidden>
+        <div class="answer-q" id="answer-q"></div>
+        <div class="answer-text" id="answer-text"></div>
+        <div class="answer-sub" id="answer-sub"></div>
+      </div>
+
+      <div class="sketch">
+        <img id="art" alt="">
+        <div class="sketch-id">
+          <div class="field" data-q="name">
+            <div class="label">Name</div>
+            <div class="name" id="name"></div>
+          </div>
+          <div class="field" data-q="rarity">
+            <div class="label">Rarity</div>
+            <span class="rarity" id="rarity"></span>
+          </div>
         </div>
-        <div data-q="rarity">
-          <div class="label">Rarity</div>
-          <div class="rarity" id="rarity"></div>
+      </div>
+
+      <div class="stats">
+        <div class="stat field" data-q="hp">
+          <div class="label">Base HP</div>
+          <div class="stat-value" id="hp"></div>
+          <div class="stat-plain" id="hp-plain"></div>
+        </div>
+        <div class="stat field" data-q="attack">
+          <div class="label">Base Attack</div>
+          <div class="stat-value" id="attack"></div>
+          <div class="stat-plain" id="attack-plain"></div>
         </div>
       </div>
-    </div>
-    <div class="grid">
-      <div class="cell" data-q="hp">
-        <div class="label">Base HP</div>
-        <div class="value" id="hp"></div>
-        <div class="sub" id="hp-plain"></div>
+
+      <div class="facts">
+        <div class="fact field" data-q="stat">
+          <div class="label">Special stat</div>
+          <div class="fact-value" id="specials"></div>
+        </div>
+        <div class="fact field" data-q="artist">
+          <div class="label">Artist</div>
+          <div class="fact-value" id="artist"></div>
+        </div>
+        <div class="fact field" data-q="flavor">
+          <div class="label">Flavor text</div>
+          <div class="fact-value flavor" id="flavor"></div>
+        </div>
       </div>
-      <div class="cell" data-q="attack">
-        <div class="label">Base Attack</div>
-        <div class="value" id="attack"></div>
-        <div class="sub" id="attack-plain"></div>
+
+      <div class="lookalike" id="alt-row" hidden>
+        <div class="lookalike-head" data-icon="alert">Looks almost the same as</div>
+        <ul id="alt"></ul>
       </div>
+
+      <div class="quiz-foot" id="foot"></div>
     </div>
-    <div class="row" data-q="stat">
-      <div class="label">Special stat</div>
-      <div class="text" id="specials"></div>
-    </div>
-    <div class="row" data-q="artist">
-      <div class="label">Artist</div>
-      <div class="text" id="artist"></div>
-    </div>
-    <div class="row" data-q="flavor">
-      <div class="label">Flavor text</div>
-      <div class="text flavor" id="flavor"></div>
-    </div>
-    <div class="row warn" id="alt-row" hidden>
-      <div class="label">Could also be</div>
-      <div class="text" id="alt"></div>
-    </div>
-    <footer id="foot"></footer>
-  </main>
-  </div>
+  </section>
 
-  <div class="tab-panel" id="tab-strategy" hidden>
-    <main id="strategy" class="strategy">
-      <p class="hint" id="strategy-empty">Reading your save…</p>
-      <div id="strategy-body"></div>
-      <footer id="strategy-foot"></footer>
-    </main>
-  </div>
+  <section class="panel scroll" id="tab-strategy" hidden>
+    <p class="empty-line" id="strategy-empty">Reading your save…</p>
+    <div id="strategy-body"></div>
+  </section>
 
-  <div class="tab-panel" id="tab-redraw" hidden>
-    <main id="redraw" class="strategy">
-      <p class="hint" id="redraw-empty">Reading your save…</p>
-      <div id="redraw-body"></div>
-      <footer id="redraw-foot"></footer>
-    </main>
-  </div>
+  <section class="panel scroll" id="tab-redraw" hidden>
+    <p class="empty-line" id="redraw-empty">Reading your save…</p>
+    <div id="redraw-body"></div>
+  </section>
 
-  <div class="tab-panel" id="tab-brush" hidden>
-    <main id="brush" class="strategy">
-      <p class="hint" id="brush-empty">Reading your save…</p>
-      <div id="brush-body"></div>
-    </main>
-  </div>
+  <section class="panel scroll" id="tab-brush" hidden>
+    <p class="empty-line" id="brush-empty">Reading your save…</p>
+    <div id="brush-body"></div>
+  </section>
 
-  <div class="tab-panel" id="tab-matrix" hidden>
-    <main id="matrix" class="strategy matrix">
-      <p class="hint" id="matrix-empty">Reading your save…</p>
-      <div id="matrix-body"></div>
-    </main>
-  </div>
+  <section class="panel scroll" id="tab-matrix" hidden>
+    <p class="empty-line" id="matrix-empty">Reading your save…</p>
+    <div id="matrix-body"></div>
+  </section>
 
-  <div class="tab-panel" id="tab-presets" hidden>
-    <main id="presets" class="strategy">
-      <p class="hint" id="presets-empty">Reading your save…</p>
-      <div id="presets-body"></div>
-    </main>
-  </div>
+  <section class="panel scroll" id="tab-presets" hidden>
+    <p class="empty-line" id="presets-empty">Reading your save…</p>
+    <div id="presets-body"></div>
+  </section>
 
-  <div class="tab-panel" id="tab-uni" hidden>
-    <main id="uni" class="strategy">
-      <p class="hint" id="uni-empty">Reading your save…</p>
-      <div id="uni-body"></div>
-    </main>
-  </div>
+  <section class="panel scroll" id="tab-uni" hidden>
+    <p class="empty-line" id="uni-empty">Reading your save…</p>
+    <div id="uni-body"></div>
+  </section>
 
-  <div class="timers" id="timers" hidden>
+  <footer class="dock" id="timers" hidden>
     <div class="code-alerts" id="code-alerts" hidden></div>
-    <div class="timer" id="timer-showdown">
-      <span class="label">Showdown</span>
-      <span class="timer-bar"><span></span></span>
-      <span class="timer-time"></span>
+    <div class="timer-row">
+      <div class="timer" id="timer-showdown">
+        <div class="timer-top"><span class="timer-name">Showdown</span><span class="timer-time"></span></div>
+        <div class="timer-bar"><span></span></div>
+      </div>
+      <div class="timer" id="timer-meditation">
+        <div class="timer-top"><span class="timer-name">Meditation</span><span class="timer-time"></span></div>
+        <div class="timer-bar"><span></span></div>
+      </div>
     </div>
-    <div class="timer" id="timer-meditation">
-      <span class="label">Meditation</span>
-      <span class="timer-bar"><span></span></span>
-      <span class="timer-time"></span>
-    </div>
-  </div>
+  </footer>
+
+  <div class="toast" id="toast" hidden></div>
 
   <video id="video" muted hidden></video>
   <script src="matcher.js"></script>
+  <script src="icons.js"></script>
   <script src="overlay.js"></script>
 </body>
 </html>

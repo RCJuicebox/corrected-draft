@@ -23,7 +23,7 @@ function savedBounds() {
     if (visible) return b;
   } catch { /* first run */ }
   const area = screen.getPrimaryDisplay().workArea;
-  return { width: 380, height: 550, x: area.x + area.width - 400, y: area.y + 20 };
+  return { width: 400, height: 640, x: area.x + area.width - 420, y: area.y + 20 };
 }
 
 function createWindow() {
@@ -43,7 +43,7 @@ function createWindow() {
     },
   });
   win.setAlwaysOnTop(true, 'screen-saver');
-  win.setMenuBarVisibility(false);
+  win.removeMenu(); // no menu, so its zoom keys do not fight the overlay's own text size keys
   win.loadFile(path.join(__dirname, 'overlay.html'));
   win.once('ready-to-show', () => win.showInactive());
   const persist = () => {
@@ -73,6 +73,7 @@ ipcMain.handle('find-game', async () => {
 
 ipcMain.on('close', () => app.quit());
 ipcMain.on('minimize', () => { if (win) win.minimize(); });
+ipcMain.on('set-pinned', (_e, on) => { if (win) win.setAlwaysOnTop(Boolean(on), 'screen-saver'); });
 
 // ---------- Showdown and Meditation cooldowns ----------
 //
@@ -174,7 +175,7 @@ ipcMain.handle('strategy', () => {
     const state = readSaveState();
     if (!state) return lastStrategy || { ok: false, error: 'No Rejected Draft save found yet.' };
     recordPending(state);
-    lastStrategy = { ok: true, ...analyze(state, strategyData, Date.now(), pendingHistory, { deaths: deathLog }), readAt: Date.now() };
+    lastStrategy = { ok: true, ...analyze(state, strategyData, Date.now(), pendingHistory, { deaths: deathLog }), readAt: Date.now(), saveAgeMs };
     return lastStrategy;
   } catch (err) {
     // A save caught mid-write: keep showing the last good reading.

@@ -5,6 +5,7 @@ contextBridge.exposeInMainWorld('api', {
   findGame: () => ipcRenderer.invoke('find-game'),
   close: () => ipcRenderer.send('close'),
   minimize: () => ipcRenderer.send('minimize'),
+  setPinned: (on) => ipcRenderer.send('set-pinned', on),
   cooldowns: () => ipcRenderer.invoke('cooldowns'),
   strategy: () => ipcRenderer.invoke('strategy'),
   redraw: () => ipcRenderer.invoke('redraw'),
