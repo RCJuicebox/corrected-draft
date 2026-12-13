@@ -254,6 +254,7 @@ function analyze(state, data, now = Date.now(), history = [], events = {}) {
   // The Presets tab.
   run('Reward presets', (c) => presetItems(c, 0, ALL_CURRENCIES.length), { tab: 'presets' });
   run('QE and Concept presets', (c) => presetItems(c, ALL_CURRENCIES.length, PRESET_KEYS.length), { tab: 'presets' });
+  run('Brushes you can recycle', recycleItems, { tab: 'presets' });
   run('Brush to wear', (c) => [brushAdvice(c) || { kind: 'ok', text: 'Your equipped brush is right for now.' }], { tab: 'brush' });
   // The Uni Skills tab.
   run('Skills this universe keeps', uniSkills, { tab: 'uni' });
@@ -1759,6 +1760,54 @@ function presetItems(ctx, from, to) {
         : `Add preset slot ${p.slot}.`;
     return { kind: p.matches ? 'have' : 'do', text: `${p.slot}. ${p.name}${hotkey}: ${p.label} ×${Number(p.total.toPrecision(4))}`, sub: `${brushes}. ${status}` };
   })];
+}
+
+// ---- Brushes you can recycle ----
+// The Brush Recycler keeps 0.01% of a brush's base effects (not its + bonus effects) as a
+// permanent bonus (`Ai` in the game). It refuses equipped, Locked and Santa brushes.
+// A brush no preset uses is spare. "Safe" when brushes you keep match or beat every effect on
+// it (two of them with the second hand); otherwise its mix of effects is unique, so it is only
+// "probably" spare, and never while the QE plan on the Brush tab wears it.
+const recycleBonus = (b) => Object.entries(b.effects || {}).filter(([k]) => !(b.bonusEffects || []).includes(k));
+
+function recycleItems(ctx) {
+  const col = ctx.mv.collectibles || {};
+  const all = (col.brushes || []).map((b, i) => ({ b, i, name: matrixBrushName(b, i) }));
+  const usable = all.filter((x) => !x.b.toBeRecycled);
+  if (!usable.length) return [];
+  const hands = (ctx.mv.firstClearPerkIds || []).includes('second-brush-slot') ? 2 : 1;
+  const inPreset = new Set(presetPlan(ctx).flatMap((p) => p.picks.map((x) => x.b.id)));
+  const inPlan = new Set(((ctx.qePlan && ctx.qePlan.segments) || []).flatMap((s) => s.ids));
+  const equipped = new Set(col.equipped || []);
+  const keep = usable.filter((x) => inPreset.has(x.b.id) || inPlan.has(x.b.id));
+  const val = (x, k) => Number((x.b.effects || {})[k]) || 0;
+  const coveredBy = (x) => keep.filter((o) => o !== x && Object.keys(x.b.effects || {}).every((k) => val(o, k) >= val(x, k)));
+  const pct = (v) => `+${Number((v / 100).toPrecision(3))}%`;
+  const spare = usable.filter((x) => !inPreset.has(x.b.id) && !inPlan.has(x.b.id) && x.b.santa === undefined);
+  const items = [];
+  const rows = spare.map((x) => {
+    const by = coveredBy(x);
+    const safe = by.length >= hands;
+    const blocked = equipped.has(x.b.id) ? ' Unequip it first.' : x.b.locked ? ' Unlock it first.' : '';
+    const bonus = recycleBonus(x.b).map(([k, v]) => `${effectName(k)} ${pct(v)}`).join(', ');
+    const why = safe ? `Covered by ${by.slice(0, hands).map((o) => o.name).join(' and ')}: every effect matched or beaten.`
+      : 'Not your best for any effect, but no brush you keep beats its whole mix, so check you don’t want it for a combination.';
+    return { safe, blocked, item: { kind: blocked ? 'skip' : safe ? 'do' : 'risky',
+      text: `${x.name}${blocked ? '' : safe ? ': safe to recycle' : ': probably spare'}`,
+      sub: `Tier ${ROMAN[x.b.tier] || x.b.tier}${'+'.repeat((x.b.bonusEffects || []).length)} · ${brushText(x.b)}. ${why}${bonus ? ` Recycling adds ${bonus} permanently.` : ' Recycling adds nothing (only + effects).'}${blocked}` } };
+  });
+  rows.sort((a, b) => (a.blocked ? 1 : 0) - (b.blocked ? 1 : 0) || (b.safe ? 1 : 0) - (a.safe ? 1 : 0));
+  const safeN = rows.filter((r) => r.safe && !r.blocked).length;
+  const queued = all.length - usable.length;
+  if (!rows.length) {
+    items.push({ kind: 'ok', text: 'No spare brushes: every brush is in a preset above or in your QE plan.',
+      sub: queued ? `${queued} brush${queued > 1 ? 'es are' : ' is'} already marked to recycle.` : undefined });
+    return items;
+  }
+  items.push({ kind: 'note', text: `${rows.length} brush${rows.length > 1 ? 'es' : ''} no preset needs${safeN ? `, ${safeN} safe to recycle` : ''}`,
+    sub: `The Brush Recycler keeps 0.01% of a brush’s base effects as a permanent bonus (not its + effects). Brushes in a preset above or in the QE plan on the Brush tab are kept.${queued ? ` ${queued} more already marked to recycle.` : ''}` });
+  for (const r of rows) items.push(r.item);
+  return items;
 }
 
 function brushMatrix(ctx) {

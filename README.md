@@ -21,7 +21,7 @@ The first time it runs, the app reads the sketch data from your own Rejected Dra
 - **Redraw**: the sketches rolled in the current Redraw.
 - **Brush**: enter your **time to reset** (minutes from now, or into each run) and get the brush swap schedule that leaves the most QE at that moment, with clock times, matching in-game presets and the gain over wearing one brush. It uses the game's own Concept and softcap math, so it works straight away. Also your pending brush and tier chances.
 - **Matrix**: every brush effect: the best you own, what you wear, what the next brush brings, and which effects you are missing.
-- **Presets**: one Brush preset per effect, each with your best brush for it, and which of your in-game presets need changing.
+- **Presets**: one Brush preset per effect, each with your best brush for it, which of your in-game presets need changing, and which brushes no preset needs (safe to recycle, with the permanent bonus recycling gives).
 - **Uni Skills**: the skills the current universe and each cleared universe let you keep through reincarnation, and whether you have bought each one.
 
 ### Notes
