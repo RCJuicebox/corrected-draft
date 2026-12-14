@@ -177,7 +177,7 @@ function galleryListFeat(ctx, g, f, medal) {
       sub: `${nameList(ctx, far)} ${far.length === 1 ? 'is' : 'are'} past the end of your Gallery. Beat the sketches before ${far.length === 1 ? 'it' : 'them'} to reveal ${far.length === 1 ? 'it' : 'them'}, then line them up (${chain}).` } };
   }
   const plan = lineUp(g, ids);
-  return { ready: true, item: { kind: 'do', text: `${label}: line up ${chain}`, sub: lineUpText(ctx, g, plan) } };
+  return { ready: true, item: { kind: 'do', feat: f.id, text: `${label}: line up ${chain}`, sub: lineUpText(ctx, g, plan) } };
 }
 
 // The art version a sketch shows now (favorite, else this Redraw's rotation) and the versions you can pick.
@@ -217,7 +217,7 @@ function galleryArtistFeat(ctx, g, f, medal) {
   }
   const fav = best.run.filter((c) => !c.now);
   const favText = fav.length ? `Favorite the ${f.artist} art version of ${fav.map((c) => `${sketchName(ctx, c.id)} (version ${c.versions[0] + 1})`).join(', ')}. ` : '';
-  return { ready: true, item: { kind: 'do', text: `${label}: ${f.count} ${f.artist} sketches in a row`,
+  return { ready: true, item: { kind: 'do', feat: f.id, text: `${label}: ${f.count} ${f.artist} sketches in a row`,
     sub: `Use ${nameList(ctx, best.run.map((c) => c.id), 10)}. ${favText}${lineUpText(ctx, g, best.plan)}` } };
 }
 
@@ -259,7 +259,7 @@ function featsNow(ctx) {
   // Progress already at the target: the game awards it at its next check.
   for (const m of f.medals) {
     const p = f.progress.get(m.id);
-    if (p && p.current >= p.target) items.push({ kind: 'do', text: `${m.name}: done, waiting for the game`, sub: `${m.task} ${pctText(p)}. The game checks again on its next event (a victory, a Redraw, opening the Feats screen).` });
+    if (p && p.current >= p.target) items.push({ kind: 'do', feat: m.id, text: `${m.name}: done, waiting for the game`, sub: `${m.task} ${pctText(p)}. The game checks again on its next event (a victory, a Redraw, opening the Feats screen).` });
   }
   for (const r of f.gallery) if (r.ready) items.push(r.item);
   for (const m of f.medals) {

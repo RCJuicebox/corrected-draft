@@ -23,7 +23,7 @@ The first time it runs, the app reads the sketch data from your own Rejected Dra
 - **Matrix**: every brush effect: the best you own, what you wear, what the next brush brings, and which effects you are missing.
 - **Presets**: one Brush preset per effect, each with your best brush for it, which of your in-game presets need changing, and which brushes no preset needs (safe to recycle, with the permanent bonus recycling gives).
 - **Uni Skills**: your records to beat on a repeat clear (Earliest Victory, Fastest, Highest QE, with global ranks) for this and every cleared universe; the skills the current universe and each cleared universe let you keep through reincarnation, and whether you have bought each one.
-- **Feats**: Feat medals you can get right now (with what to hide, unhide or favorite to line up the Gallery ones), the ones you are close to with progress bars, what each Gallery feat still needs, and how many achieved medals are waiting to be enhanced. Progress uses the game's own formulas from your save.
+- **Feats**: Feat medals you can get right now (with what to hide, unhide or favorite to line up the Gallery ones), the ones you are close to with progress bars, what each Gallery feat still needs, and how many achieved medals are waiting to be enhanced. When a feat becomes ready, an alert appears at the bottom of the window (on any tab) and the taskbar button flashes. Progress uses the game's own formulas from your save.
 
 ### Notes
 

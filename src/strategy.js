@@ -2162,4 +2162,15 @@ function principles() {
   ];
 }
 
-module.exports = { analyze, codeAlerts, estimateFight, averageHitEstimate, softcapTier, fmtLog, lg };
+// Feats that just need doing now (a Gallery line-up, or progress already at the target), for the
+// alert at the bottom of the window. Cheap enough to run with the cooldown poll.
+function featAlerts(state, data, now = Date.now()) {
+  try {
+    const ctx = buildContext(state, data, now, []);
+    return feats.featsNow(ctx).filter((i) => i.kind === 'do' && i.feat).map((i) => ({ id: i.feat, title: i.text, sub: i.sub }));
+  } catch {
+    return [];
+  }
+}
+
+module.exports = { analyze, codeAlerts, featAlerts, estimateFight, averageHitEstimate, softcapTier, fmtLog, lg };

@@ -2,7 +2,7 @@ const { app, BrowserWindow, desktopCapturer, ipcMain, screen } = require('electr
 const fs = require('fs');
 const path = require('path');
 const { loadData } = require('./refs');
-const { analyze, codeAlerts, lg } = require('./strategy');
+const { analyze, codeAlerts, featAlerts, lg } = require('./strategy');
 const { redrawList } = require('./redraw');
 const { autoUpdater } = require('electron-updater');
 
@@ -217,6 +217,8 @@ ipcMain.handle('cooldowns', () => {
       },
       // Date-limited secret codes (e.g. Fridays, days divisible by 5) usable today and not yet redeemed.
       codes: strategyData ? codeAlerts(state, strategyData, Date.now()) : [],
+      // Feat medals that became ready to get (Gallery line-ups, progress at the target).
+      feats: strategyData ? featAlerts(state, strategyData, Date.now()) : [],
     };
   } catch {
     return null; // no save yet, or caught mid-write; the next poll will retry

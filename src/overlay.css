@@ -453,6 +453,18 @@ button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); 
   background: var(--good); color: #062e16; font-size: 12px; font-weight: 700; cursor: pointer;
 }
 .code-alert .copy:hover { filter: brightness(1.1); }
+/* Feat ready: same shape as a code alert, in the accent colour. */
+.feat-alert { background: var(--accent-bg, rgba(167, 139, 250, 0.12)); border-color: rgba(167, 139, 250, 0.4); }
+.feat-alert .ca-title { color: var(--accent); }
+.feat-alert .fa-name { font-size: 13.5px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.feat-alert .ca-sub { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.feat-alert .copy { background: var(--accent); color: #1e1238; }
+.feat-alert .fa-close {
+  flex: none; width: 24px; height: 24px; display: grid; place-items: center; border: 0; border-radius: var(--r-sm);
+  background: transparent; color: var(--text-3); cursor: pointer;
+}
+.feat-alert .fa-close:hover { color: var(--text); background: var(--surface-3); }
+.feat-alert .fa-close .ico { width: 14px; height: 14px; }
 
 /* ---------- Settings popover ---------- */
 

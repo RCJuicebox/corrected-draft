@@ -910,10 +910,60 @@ function renderCodeAlerts(codes) {
   }
 }
 
+// Feat medals that just became ready to get. Flashes the taskbar once when one appears; each can
+// be dismissed, and comes back only if it stops being ready and later becomes ready again.
+let featsShown = '';
+function renderFeatAlerts(list) {
+  const readyIds = new Set(list.map((f) => f.id));
+  const keepOnly = (key) => {
+    const all = prefs.get(key, []);
+    const v = all.filter((id) => readyIds.has(id));
+    if (v.length !== all.length) prefs.set(key, v);
+    return new Set(v);
+  };
+  const dismissed = keepOnly('featAlertsDismissed');
+  const seen = keepOnly('featAlertsSeen');
+  const fresh = list.filter((f) => !seen.has(f.id));
+  if (fresh.length) {
+    api.attention();
+    prefs.set('featAlertsSeen', [...seen, ...fresh.map((f) => f.id)]);
+  }
+  const open = list.filter((f) => !dismissed.has(f.id));
+  setTabDot('feats', open.length > 0 && activeTab !== 'feats');
+  // On the Feats tab the same feats head the page, so the dock stays quiet there.
+  const show = activeTab === 'feats' ? [] : open;
+  const key = show.map((f) => f.id + f.sub).join('|');
+  if (key === featsShown) return;
+  featsShown = key;
+  const box = $('feat-alerts');
+  box.replaceChildren(...show.map((f) => {
+    const row = el('div', 'code-alert feat-alert');
+    const main = el('div', 'ca-main');
+    const [name, ...rest] = f.title.split(': ');
+    main.append(el('div', 'ca-title', 'FEAT READY'), el('div', 'fa-name', name), el('div', 'ca-sub', rest.join(': ') || f.sub));
+    main.title = f.sub;
+    const go = el('button', 'copy', 'Show me');
+    go.addEventListener('click', () => selectTab('feats'));
+    const close = el('button', 'fa-close');
+    close.title = 'Dismiss';
+    close.setAttribute('aria-label', 'Dismiss');
+    close.append(icon('x'));
+    close.addEventListener('click', () => {
+      prefs.set('featAlertsDismissed', [...prefs.get('featAlertsDismissed', []), f.id]);
+      featsShown = '';
+      renderFeatAlerts(list);
+    });
+    row.append(main, go, close);
+    return row;
+  }));
+  box.hidden = !show.length;
+}
+
 function renderTimers() {
   updateSavebar();
   $('timers').hidden = !cooldowns;
   if (!cooldowns) return;
+  renderFeatAlerts(cooldowns.feats || []);
   renderCodeAlerts(cooldowns.codes || []);
   for (const name of TIMERS) {
     const t = cooldowns[name];
