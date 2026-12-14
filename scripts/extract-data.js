@@ -272,6 +272,109 @@ function extractProgression(src, log) {
   return out;
 }
 
+// ---------- Feat medals ----------
+// Each medal in the game is `{id, category, checkTrigger, getProgress}`. The helper keeps the
+// text of getProgress (a short expression over the save state) and runs it on the save later,
+// with stand-ins for the few game helpers it calls. Their minified names change with every
+// game update, so each helper is found by what its code does; a medal whose progress uses a
+// helper not found here simply shows no progress bar.
+const FEAT_HELPERS = {
+  C: /[,;{\s]([\w$]+)=\(e,t,o,a=!1\)=>\(\{current:/,
+  Ce: /[,;{\s]([\w$]+)=\(e,t,o,a\)=>[\w$]+\([\w$]+\(e,t\)\.toNumber\(\),o,a,!0\)/,
+  jr: /[,;{\s]([\w$]+)=\(e,t,o\)=>[\w$]+\([\w$]+\(e,t\),o,void 0,!0\)/,
+  pr: /[,;{\s]([\w$]+)=\(e,t\)=>Math\.max\(e\.runTotalSketchCountsByRarity/,
+  Nr: /[,;{\s]([\w$]+)=e=>Math\.max\(e\.playthroughStats\.counters\.maxNoDeathRedrawVictories/,
+  da: /[,;{\s]([\w$]+)=e=>\{let t=e\.featMedalTracking\.calendarDays\.weekdaysPlayedMask/,
+  Ut: /[,;{\s]([\w$]+)=\(e,t\)=>\{let o=0;for\(const a of [\w$]+\)a\.typeCode\.startsWith\(t\)&&\(e\.multiverse\.totalClearsByUniverse\[a\.id\]\|\|0\)>0/,
+  Hr: /[,;{\s]([\w$]+)=\(e,t\)=>\{let o=0;for\(const a of [\w$]+\)a\.typeCode\.startsWith\(t\)&&\(o\+=/,
+  la: /[,;{\s]([\w$]+)=e=>\{let t=0;for\(const o of Object\.values\(e\.multiverse\.totalClearsByUniverse\)\)/,
+  dt: /[,;{\s]([\w$]+)=e=>\{if\([\w$]+\.id!=="steam"\|\|!e\)return 0;const t=[\w$]+\.get\(e\.cards\)/,
+  na: /[,;{\s]([\w$]+)=e=>e\.fundamentals\.roughSketches\+/,
+  ca: /[,;{\s]([\w$]+)=e=>Object\.values\(e\.guaranteedSketchSelections/,
+  oa: /[,;{\s]([\w$]+)=\(e,t\)=>\{const o=e\.featMedalTracking,a=[\w$]+\(o\.politicalOpusIds\)/,
+};
+
+// The top-level `{…}` entries of an array literal's text.
+function topLevelObjects(text) {
+  const out = [];
+  let depth = 0, quote = null;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quote) { if (c === '\\') i++; else if (c === quote) quote = null; continue; }
+    if (c === '"' || c === "'" || c === '`') quote = c;
+    else if (c === '[' || c === '(') depth++;
+    else if (c === ']' || c === ')') depth--;
+    else if (c === '{') { if (depth === 1) { const obj = sliceBalanced(text, i); out.push(obj); i += obj.length - 1; } else depth++; }
+    else if (c === '}') depth--;
+  }
+  return out;
+}
+
+function extractFeats(treeSrc, storeSrc, strings, sketches, log) {
+  const out = { feats: [], featHelpers: {}, featConsts: {}, galleryFeats: [], galleryArtistFeats: [] };
+  try {
+    const text = findArrayText(treeSrc, /[\w$]+=\[\{id:(?:"\w+"|[\w$]+),category:"General"/);
+    if (!text) throw new Error('medal list not found');
+    const constOf = (name) => {
+      const esc = name.replace(/\$/g, '\\$');
+      const s = new RegExp(`[,;{\\s]${esc}="([^"]*)"`).exec(treeSrc);
+      if (s) return s[1];
+      const n = new RegExp(`[,;{\\s]${esc}=(-?[\\d.]+(?:e[+-]?\\d+)?)[,;]`).exec(treeSrc);
+      if (n) return Number(n[1]);
+      const r = new RegExp(`[,;{\\s]${esc}=[\\w$]+\\.filter\\(\\w+=>\\w+\\.rarity==="(\\w+)"\\)\\.length`).exec(treeSrc);
+      if (r) return sketches.filter((s) => s.rarity === r[1]).length;
+      return undefined;
+    };
+    for (const [k, re] of Object.entries(FEAT_HELPERS)) { const m = re.exec(treeSrc); if (m) out.featHelpers[k] = m[1]; }
+    const helperNames = new Set(Object.values(out.featHelpers));
+    const t = (key) => (typeof strings[key] === 'string' ? strings[key] : '');
+    for (const obj of topLevelObjects(text)) {
+      const head = /^\{id:(?:"([^"]+)"|([\w$]+)),category:"([^"]+)"/.exec(obj);
+      if (!head) continue;
+      const id = head[1] || constOf(head[2]);
+      if (typeof id !== 'string') continue;
+      let progress = null;
+      const at = obj.indexOf('getProgress:');
+      if (at !== -1) {
+        progress = obj.slice(at + 'getProgress:'.length, -1);
+        try { new vm.Script(`(${progress})`); } catch { progress = null; }
+      }
+      // Names the progress code uses that are module constants (targets like 120 days).
+      if (progress) {
+        for (const m of progress.matchAll(/(?<![.\w$])([A-Za-z_$][\w$]*)(?![\w$]*\s*:)/g)) {
+          const name = m[1];
+          if (['e', 't', 'o', 'a', 'Math', 'Object', 'void', 'Number', 'new', 'Set'].includes(name) || helperNames.has(name) || name in out.featConsts) continue;
+          const v = constOf(name);
+          if (v !== undefined) out.featConsts[name] = v;
+        }
+      }
+      const key = id.toUpperCase();
+      out.feats.push({
+        id, category: head[3],
+        name: t(`MEDAL_${key}_NAME`) || pretty(id),
+        task: t(`MEDAL_${key}_TASK`),
+        desc: t(`MEDAL_${key}_DESC`),
+        auto: /autoPurchase:!0/.test(obj) || undefined,
+        progress,
+      });
+    }
+  } catch (err) { log.push(`Feat medals not read: ${err.message}`); }
+  // Gallery (Feng Shui) feats are checked when the Gallery list changes: the listed sketches
+  // must sit next to each other, in this order. Two more need a run of one artist's art.
+  try {
+    for (const m of storeSrc.matchAll(/!\w+\.has\("(\w+)"\)&&\w+\(\[((?:"[^"]*",?)+)\]\)/g)) {
+      out.galleryFeats.push({ id: m[1], sketches: JSON.parse(`[${m[2]}]`) });
+    }
+    for (const m of storeSrc.matchAll(/\w+===?"([^"]+)"\?\w+\+1:0,\w+>=(\d+)&&\w+\("(\w+)"\)/g)) {
+      out.galleryArtistFeats.push({ id: m[3], artist: m[1], count: Number(m[2]) });
+    }
+  } catch (err) { log.push(`Gallery feats not read: ${err.message}`); }
+  log.push(`Feat medals: ${out.feats.length} (${out.feats.filter((f) => f.progress).length} with progress), helpers ${Object.keys(out.featHelpers).length}/${Object.keys(FEAT_HELPERS).length}, gallery ${out.galleryFeats.length}+${out.galleryArtistFeats.length}`);
+  return out;
+}
+
+const pretty = (id) => String(id).replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase());
+
 // ---------- number formatting (port of the game's default "standard" notation) ----------
 
 const SUFFIX = { 1: 'K', 2: 'M', 3: 'B', 4: 'T', 5: 'Qa', 6: 'Qi', 7: 'Sx', 8: 'Sp', 9: 'Oc', 10: 'No' };
@@ -304,7 +407,7 @@ function formatPlain(v) {
 // ---------- main ----------
 
 // Bump when the shape of sketches.json changes, so the app re-extracts.
-const DATA_VERSION = 10;
+const DATA_VERSION = 11;
 const QUESTION_TYPES = ['rarity', 'name', 'flavor', 'stat', 'artist', 'hp', 'attack'];
 
 const RARITIES = ['scrap', 'rough', 'framed', 'opus', 'masterpiece'];
@@ -430,6 +533,8 @@ function extract(gameDir = DEFAULT_GAME_DIR, outDir = DEFAULT_OUT_DIR) {
     if (skillTreeSrc) progression = extractProgression(skillTreeSrc, log);
   } catch (err) { log.push(`Strategy data not read: ${err.message}`); }
   // Sketch stats come from the Steam data; names of stat-reward sketches are already in sketchInfo.
+  let featData = {};
+  if (skillTreeSrc) featData = extractFeats(skillTreeSrc, storeSrc, strings, sketches, log);
   log.push(`Strategy data: ${progression.skills.length} skills, ${progression.shopUpgrades.length} shop upgrades, ${progression.universes.length} universes`);
 
   const out = {
@@ -443,6 +548,7 @@ function extract(gameDir = DEFAULT_GAME_DIR, outDir = DEFAULT_OUT_DIR) {
     milestonesLog10,
     sketchInfo,
     ...progression,
+    ...featData,
     secretCodes,
     records,
   };

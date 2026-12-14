@@ -8,6 +8,7 @@ const ICONS = {
   plan: '<path d="M10 6.5h10M10 12h10M10 17.5h10"/><path d="M3.8 6.6l1.4 1.4 2.4-2.6M3.8 12.1l1.4 1.4 2.4-2.6"/><circle cx="5.5" cy="17.5" r="1.3"/>',
   dice: '<rect x="4" y="4" width="16" height="16" rx="3.5"/><circle cx="9" cy="9" r="1.1" class="fill"/><circle cx="15" cy="15" r="1.1" class="fill"/><circle cx="15" cy="9" r="1.1" class="fill"/><circle cx="9" cy="15" r="1.1" class="fill"/>',
   brush: '<path d="M14.5 4.5l5 5-7.3 7.3-5-5z"/><path d="M7.2 11.8l5 5"/><path d="M7.2 16.8c-1.4 0-2.7 1-2.7 2.7H3.5c1.3 0 1.4-1 1.4-2 0-1.8 1.1-3 2.3-3"/>',
+  medal: '<path d="M8 3h8l-2.5 6h-3z"/><circle cx="12" cy="15" r="5.5"/><path d="M12 12.3l.9 1.8 2 .3-1.45 1.4.35 2-1.8-.95-1.8.95.35-2-1.45-1.4 2-.3z"/>',
   star: '<path d="M12 3.5l2.6 5.5 6 .8-4.4 4.1 1.1 6L12 17l-5.3 2.9 1.1-6-4.4-4.1 6-.8z"/>',
   // Title bar
   pin: '<path d="M9 4h6l-1 5.5 3 3V14H7v-1.5l3-3z"/><path d="M12 14v6"/>',

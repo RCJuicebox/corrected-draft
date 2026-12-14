@@ -114,7 +114,7 @@ button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); 
   flex: none;
 }
 .tab {
-  flex: 1 1 0;
+  flex: 1 1 auto;
   min-width: 0;
   display: flex; align-items: center; justify-content: center; gap: 5px;
   height: 32px; padding: 0 4px;
@@ -133,7 +133,9 @@ button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); 
   width: 7px; height: 7px; border-radius: 50%; background: var(--accent);
   box-shadow: 0 0 0 2px var(--surface);
 }
-@media (max-width: 370px) { .tab .ico { display: none; } }
+/* Six tabs: icons only fit when the window is wide; text gets tighter on narrow windows. */
+@media (max-width: 540px) { .tab .ico { display: none; } }
+@media (max-width: 350px) { .tabs { padding: 0 4px 6px; gap: 0; } .tab { font-size: 12px; padding: 0 2px; } }
 
 .subtabs {
   display: flex; gap: 2px;

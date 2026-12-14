@@ -116,6 +116,13 @@ function loadData() {
       shopUpgrades: data.shopUpgrades || [],
       universes: data.universes || [],
       secretCodes: data.secretCodes || [],
+      feats: data.feats || [],
+      featHelpers: data.featHelpers || {},
+      featConsts: data.featConsts || {},
+      galleryFeats: data.galleryFeats || [],
+      galleryArtistFeats: data.galleryArtistFeats || [],
+      // Artist of each art version, by sketch: for the Gallery feats that need one artist's art.
+      sketchArtists: data.records.reduce((m, r) => { (m[r.sketchId] = m[r.sketchId] || [])[r.version] = r.artist; return m; }, {}),
     },
   };
 }

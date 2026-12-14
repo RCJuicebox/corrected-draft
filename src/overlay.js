@@ -408,12 +408,12 @@ async function tick() {
 }
 
 // ---------- Tabs ----------
-// Top tabs: critique, strategy (Plan), redraw, brushes, uni (Skills).
+// Top tabs: critique, strategy (Plan), redraw, brushes, uni (Skills), feats.
 // Brushes holds three sub-tabs: brush (Advice), matrix (Effects), presets.
 
-const PANELS = ['critique', 'strategy', 'redraw', 'brush', 'matrix', 'presets', 'uni'];
+const PANELS = ['critique', 'strategy', 'redraw', 'brush', 'matrix', 'presets', 'uni', 'feats'];
 const BRUSH_SUBS = new Set(['brush', 'matrix', 'presets']);
-const READS_SAVE = new Set(['strategy', 'brush', 'matrix', 'presets', 'uni']); // filled from the save's strategy reading
+const READS_SAVE = new Set(['strategy', 'brush', 'matrix', 'presets', 'uni', 'feats']); // filled from the save's strategy reading
 let activeTab = 'critique';
 let brushSub = prefs.get('brushSub', 'brush');
 if (!BRUSH_SUBS.has(brushSub)) brushSub = 'brush';
@@ -580,8 +580,8 @@ function renderStrategy(result) {
   const key = JSON.stringify([result.sections || result.error, result.matrix]);
   if (key === strategyShown) return;
   strategyShown = key;
-  // Sections marked tab: 'brush', 'presets' or 'uni' go to those tabs, the rest to Plan.
-  for (const [tab, keep] of [['strategy', (s) => !s.tab], ['brush', (s) => s.tab === 'brush'], ['presets', (s) => s.tab === 'presets'], ['uni', (s) => s.tab === 'uni']]) {
+  // Sections marked tab: 'brush', 'presets', 'uni' or 'feats' go to those tabs, the rest to Plan.
+  for (const [tab, keep] of [['strategy', (s) => !s.tab], ['brush', (s) => s.tab === 'brush'], ['presets', (s) => s.tab === 'presets'], ['uni', (s) => s.tab === 'uni'], ['feats', (s) => s.tab === 'feats']]) {
     $(`${tab}-empty`).hidden = result.ok;
     if (!result.ok) { $(`${tab}-empty`).textContent = result.error; $(`${tab}-body`).replaceChildren(); continue; }
     renderSections(tab, result.sections.filter(keep));

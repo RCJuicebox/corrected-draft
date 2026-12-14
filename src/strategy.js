@@ -8,6 +8,7 @@
 const crypto = require('crypto');
 const { simulate, scaleEnemy } = require('./combat');
 const { planBrushes } = require('./brushplan');
+const feats = require('./feats');
 
 // ---------- community knowledge (KuzziGames Discord, read November 2026) ----------
 
@@ -265,6 +266,12 @@ function analyze(state, data, now = Date.now(), history = [], events = {}) {
     const missing = u.preservedSkills.some((id) => !(num((ctx.state.skillLevels || {})[id]) > 0));
     run(`Cleared: ${universeLabel(u)}`, (c) => clearedUniverseSkills(c, u), { tab: 'uni', collapsed: !missing });
   }
+  // The Feats tab.
+  run('Feats you can do now', feats.featsNow, { tab: 'feats' });
+  run('Close to a feat', feats.featsClose, { tab: 'feats' });
+  run('Gallery feats', feats.featsGallery, { tab: 'feats' });
+  run('Medal enhancing', feats.featsEnhance, { tab: 'feats' });
+  run('Other feats', feats.featsOther, { tab: 'feats', collapsed: true });
   run('Principles', principles, { collapsed: true });
   let matrix = null;
   try { matrix = brushMatrix(ctx); } catch { /* the Brushes tab stays empty */ }
