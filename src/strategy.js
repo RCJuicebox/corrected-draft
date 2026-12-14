@@ -257,6 +257,8 @@ function analyze(state, data, now = Date.now(), history = [], events = {}) {
   run('Brushes you can recycle', recycleItems, { tab: 'presets' });
   run('Brush to wear', (c) => [brushAdvice(c) || { kind: 'ok', text: 'Your equipped brush is right for now.' }], { tab: 'brush' });
   // The Uni Skills tab.
+  run('Records to beat here', recordsHere, { tab: 'uni' });
+  run('Your universe records', universeRecords, { tab: 'uni' });
   run('Skills this universe keeps', uniSkills, { tab: 'uni' });
   for (const u of clearedUniverses(ctx)) {
     // Open while some of its skills are not purchased yet.
@@ -1972,6 +1974,98 @@ function uniSkills(ctx) {
         ? 'Artist beaten. When you reincarnate, each purchased skill below is kept at its level then.'
         : 'Beat the Artist here, then reincarnate: each purchased skill below is kept at its level then. Unpurchased ones are not kept.',
   }, ...rows.map((r) => keptSkillItem(ctx, r))];
+}
+
+// ---- Universe records ----
+// The game's own records (pastUniverseStatistics), the same ones its Steam leaderboards use:
+// Earliest Victory = lowest lifetime QE (totalQuintessenceGained, pending not included) when the
+// Artist fell; Fastest = active plus offline time in the universe until the Artist fell (the
+// record is written when you reincarnate); Highest QE = lifetime plus pending QE.
+const fmtDur = (s) => {
+  const m = Math.max(0, Math.round(s / 60));
+  return m < 60 ? `${m} min` : m < 2880 ? `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m` : `${(m / 1440).toFixed(1)} days`;
+};
+const mantLog = (v) => (v && typeof v === 'object' && Number(v.mantissa) > 0 ? Math.log10(Number(v.mantissa)) + Number(v.exponent) : lg(v));
+
+function universeRecordsFor(ctx, id) {
+  const past = ctx.state.pastUniverseStatistics || {};
+  const ranksAll = ctx.state.lastCheckedSteamLeaderboardRanks || {};
+  const ranks = Object.values(ranksAll)[0] || {};
+  const key = id.replace(/-/g, '_');
+  const rank = (board) => (Number(ranks[`rd_${board}_${key}_v2`]) > 0 ? ` (global #${ranks[`rd_${board}_${key}_v2`]})` : '');
+  const fastest = Number((past.fastestUniverseTimes || {})[id]);
+  return {
+    clears: Number((ctx.mv.totalClearsByUniverse || {})[id]) || 0,
+    earliestLog: mantLog((past.lowestVictoryQuintessenceByUniverse || {})[id]),
+    fastest: fastest > 0 ? fastest : null,
+    highestLog: lg((past.highestQuintessenceByUniverse || {})[id]),
+    rank,
+  };
+}
+
+function recordsHere(ctx) {
+  const { mv, state, universe } = ctx;
+  if (!universe || !mv.isUnlocked) return [];
+  const r = universeRecordsFor(ctx, universe.id);
+  const beaten = Boolean(mv.currentUniverseArtistDefeated);
+  const items = [];
+  if (r.earliestLog === -Infinity && !r.fastest) {
+    items.push({ kind: 'note', text: `No records in ${universeLabel(universe)} yet`, sub: 'Your first clear here sets your Earliest Victory and Fastest times; repeat clears try to beat them.' });
+    return items;
+  }
+  items.push({ kind: 'note', text: `${universeLabel(universe)}: cleared ${r.clears} time${r.clears === 1 ? '' : 's'}`,
+    sub: 'Lower lifetime QE at the Artist win is an earlier victory; less time in the universe is a faster one. Each is its own Steam leaderboard.' });
+  // Earliest Victory.
+  const lifeLog = lg(state.totalQuintessenceGained);
+  const withPending = addLog(lifeLog, lg(state.pendingQuintessence));
+  if (r.earliestLog > -Infinity) {
+    const target = `Earliest Victory to beat: ${fmtLog(r.earliestLog)} lifetime QE${r.rank('earliest_victory')}`;
+    let kind, sub;
+    if (beaten) { kind = 'note'; sub = 'You have beaten this run’s Artist; the record keeps your lowest win.'; }
+    else if (lifeLog >= r.earliestLog) { kind = 'skip'; sub = `Out of reach this run: your lifetime QE is ${fmtLog(lifeLog)}. Next time here, beat the Artist before your lifetime QE passes ${fmtLog(r.earliestLog)}.`; }
+    else if (withPending >= r.earliestLog) { kind = 'risky'; sub = `You are at ${fmtLog(lifeLog)}, but your next Redraw adds ${fmtLog(lg(state.pendingQuintessence))} pending and puts you past it. Beat the Artist before Redrawing.`; }
+    else { kind = 'do'; sub = `You are at ${fmtLog(lifeLog)} lifetime QE (×${fmtLog(r.earliestLog - lifeLog)} headroom). Pending QE doesn’t count until you Redraw, so beat the Artist before your lifetime QE passes ${fmtLog(r.earliestLog)}.`; }
+    items.push({ kind, text: target, sub });
+  }
+  // Fastest clear.
+  if (r.fastest) {
+    const stats = mv.currentUniverseStats || {};
+    const elapsed = beaten && Number(mv.currentUniverseClearTime) > 0 ? Number(mv.currentUniverseClearTime)
+      : (Number(stats.activeTime) || 0) + (Number(stats.offlineTime) || 0) + (Number(state.activeTime) || 0) + (Number(state.offlineTime) || 0);
+    const target = `Fastest clear to beat: ${fmtDur(r.fastest)}${r.rank('fastest')}`;
+    const left = r.fastest - elapsed;
+    if (beaten) {
+      items.push({ kind: elapsed < r.fastest ? 'ok' : 'note', text: target,
+        sub: elapsed < r.fastest ? `This clear took ${fmtDur(elapsed)}: a new record, saved when you reincarnate.` : `This clear took ${fmtDur(elapsed)}.` });
+    } else if (left <= 0) {
+      items.push({ kind: 'skip', text: target, sub: `Out of reach this run: ${fmtDur(elapsed)} in this universe so far.` });
+    } else {
+      items.push({ kind: 'meter', text: target, bar: Math.max(0, Math.min(1, elapsed / r.fastest)),
+        sub: `${fmtDur(elapsed)} in so far: beat the Artist within ${fmtDur(left)} (by about ${clockAt(ctx.now, left / 60)}).` });
+    }
+  }
+  // Highest QE.
+  if (r.highestLog > -Infinity) {
+    items.push({ kind: withPending > r.highestLog ? 'ok' : 'note', text: `Highest QE here: ${fmtLog(r.highestLog)}${r.rank('highest_qe')}`,
+      sub: withPending > r.highestLog ? `This run is past it at ${fmtLog(withPending)} (lifetime plus pending).` : `This run: ${fmtLog(withPending)} (lifetime plus pending).` });
+  }
+  return items;
+}
+
+function universeRecords(ctx) {
+  const done = new Set(ctx.mv.completedUniverseIds || []);
+  const list = ctx.universes.filter((u) => done.has(u.id));
+  if (!list.length) return [{ kind: 'note', text: 'No universe cleared yet.' }];
+  return [{ kind: 'note', text: 'Your best in each cleared universe', sub: 'Global ranks are as the game last checked them on Steam.' },
+    ...list.map((u) => {
+      const r = universeRecordsFor(ctx, u.id);
+      const parts = [];
+      if (r.earliestLog > -Infinity) parts.push(`Earliest Victory ${fmtLog(r.earliestLog)} lifetime QE${r.rank('earliest_victory')}`);
+      if (r.fastest) parts.push(`Fastest ${fmtDur(r.fastest)}${r.rank('fastest')}`);
+      if (r.highestLog > -Infinity) parts.push(`Highest QE ${fmtLog(r.highestLog)}${r.rank('highest_qe')}`);
+      const here = ctx.universe && ctx.universe.id === u.id;
+      return { kind: here ? 'focus' : 'note', text: `${universeLabel(u)} · ${r.clears} clear${r.clears === 1 ? '' : 's'}${here ? ' · you are here' : ''}`, sub: parts.join(' · ') || 'No records saved.' };
+    })];
 }
 
 // Cleared universes other than this one, in the game's universe order. Their skills are kept

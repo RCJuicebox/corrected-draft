@@ -22,7 +22,7 @@ The first time it runs, the app reads the sketch data from your own Rejected Dra
 - **Brush**: enter your **time to reset** (minutes into each run, or a countdown you **Start**) and get the swap schedule that leaves the most QE at that moment, named by preset (Shift+number) with clock times and the gain over wearing one brush. It uses the game's own Concept and softcap math, so it works straight away. Also your pending brush and tier chances.
 - **Matrix**: every brush effect: the best you own, what you wear, what the next brush brings, and which effects you are missing.
 - **Presets**: one Brush preset per effect, each with your best brush for it, which of your in-game presets need changing, and which brushes no preset needs (safe to recycle, with the permanent bonus recycling gives).
-- **Uni Skills**: the skills the current universe and each cleared universe let you keep through reincarnation, and whether you have bought each one.
+- **Uni Skills**: your records to beat on a repeat clear (Earliest Victory, Fastest, Highest QE, with global ranks) for this and every cleared universe; the skills the current universe and each cleared universe let you keep through reincarnation, and whether you have bought each one.
 
 ### Notes
 
