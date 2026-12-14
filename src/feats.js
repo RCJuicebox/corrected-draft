@@ -157,17 +157,89 @@ function lineUpText(ctx, g, plan) {
 }
 
 // Gallery feats with a fixed list of sketches.
+// Guarantee slots by rarity: how many, which sketches fill them, and whether the rarity can roll here.
+// A sketch can be guaranteed once it is unlocked in the Glossary this reincarnation; it then
+// arrives at the next Redraw. Each sketch takes one slot (a Paragon takes your Paragon slot count).
+const RARITIES = ['scrap', 'rough', 'framed', 'opus', 'masterpiece'];
+const rarityOf = (ctx, id) => ((ctx.data.sketchInfo || []).find((s) => s.id === id) || {}).rarity;
+function guaranteeSlots(ctx) {
+  const st = ctx.state;
+  const f = st.fundamentals || {};
+  const disabled = new Set(((ctx.universe && ctx.universe.constraints) || {}).disabledRarities || []);
+  const cost = (id) => (/_paragon$|^the_false_paragon$/.test(id) ? Number(f.paragonSlots) || 1 : 1);
+  const out = {};
+  for (const r of RARITIES) {
+    const chosen = ((st.guaranteedSketchSelections || {})[r] || []).slice();
+    out[r] = { limit: Number(f[`${r}Sketches`]) || 0, chosen, used: chosen.reduce((n, id) => n + cost(id), 0), disabled: disabled.has(r) };
+  }
+  out.unlocked = new Set([...(st.glossaryUnlocks || []), ...(st.unscrambledGlossaryItems || [])]);
+  return out;
+}
+const slotsText = (ctx, r, sl) => {
+  const k = sl[r];
+  const name = RARITY_NAME[r];
+  if (!k.limit) return `no ${name} guarantee slots yet`;
+  const free = Math.max(0, k.limit - k.used);
+  return `${name}: ${k.limit} slot${k.limit === 1 ? '' : 's'}, ${free ? `${free} free` : 'all in use'}${k.chosen.length ? ` (${nameList(ctx, k.chosen)})` : ''}`;
+};
+
+// Can guarantees bring in every non-Scrap sketch a Gallery feat needs, at the next Redraw?
+// (Scrap sketches are in every Redraw; everything else is rolled unless guaranteed.)
+function guaranteePlan(ctx, ids) {
+  const sl = guaranteeSlots(ctx);
+  const rolled = ids.filter((id) => rarityOf(ctx, id) && rarityOf(ctx, id) !== 'scrap');
+  const blockers = [];
+  const byR = {};
+  const locked = [];
+  for (const id of rolled) {
+    const r = rarityOf(ctx, id);
+    (byR[r] = byR[r] || []).push(id);
+    if (sl[r].disabled) blockers.push(`${RARITY_NAME[r]} sketches cannot roll in this universe`);
+    else if (!sl.unlocked.has(id)) locked.push(id);
+  }
+  const here = new Set(ctx.state.availableSketches || []);
+  const beatNow = locked.filter((id) => here.has(id));
+  const later = locked.filter((id) => !here.has(id));
+  if (beatNow.length) blockers.push(`${nameList(ctx, beatNow)} ${beatNow.length === 1 ? 'is' : 'are'} in this Redraw: beat ${beatNow.length === 1 ? 'it' : 'them'} to unlock ${beatNow.length === 1 ? 'it' : 'them'} in the Glossary`);
+  if (later.length) blockers.push(`${nameList(ctx, later)} must be unlocked in the Glossary first (beat ${later.length === 1 ? 'it' : 'each'} once when ${later.length === 1 ? 'it rolls' : 'they roll'})`);
+  for (const [r, list] of Object.entries(byR)) {
+    if (sl[r].disabled) continue;
+    if (list.length > sl[r].limit) blockers.push(sl[r].limit ? `it needs ${list.length} ${RARITY_NAME[r]} guarantees and you have ${sl[r].limit} slot${sl[r].limit === 1 ? '' : 's'}` : `you have no ${RARITY_NAME[r]} guarantee slots yet`);
+  }
+  const slotLines = Object.keys(byR).filter((r) => sl[r].limit && !sl[r].disabled).map((r) => slotsText(ctx, r, sl));
+  if (blockers.length) return { ok: false, blockers: [...new Set(blockers)], slotLines };
+  const steps = [];
+  let adds = 0;
+  for (const [r, list] of Object.entries(byR)) {
+    const k = sl[r];
+    const add = list.filter((id) => !k.chosen.includes(id));
+    const keep = list.filter((id) => k.chosen.includes(id));
+    const spare = k.chosen.filter((id) => !list.includes(id));
+    const drop = spare.slice(0, Math.max(0, k.used + add.length - k.limit));
+    adds += add.length;
+    if (drop.length) steps.push(`Untick ${nameList(ctx, drop)} to make room.`);
+    if (add.length) steps.push(`Guarantee ${nameList(ctx, add)} (${RARITY_NAME[r]}: ${list.length} of your ${k.limit} slots).`);
+    if (keep.length) steps.push(`Keep ${nameList(ctx, keep)} guaranteed.`);
+  }
+  return { ok: true, adds, steps, slotLines };
+}
+
+// Gallery feats with a fixed list of sketches.
 function galleryListFeat(ctx, g, f, medal) {
   const ids = f.sketches;
   const label = medal ? medal.name : f.id;
   const chain = nameList(ctx, ids, 10).replace(/, /g, ' → ');
   const missing = ids.filter((id) => !g.available.has(id));
   if (missing.length) {
-    const unknown = missing.filter((id) => !g.known.has(id));
-    const seen = missing.filter((id) => g.known.has(id));
-    const parts = [];
-    if (seen.length) parts.push(`Not in this Redraw: ${nameList(ctx, seen)}. Guarantee ${seen.length === 1 ? 'it' : 'them'} in a Redraw (or wait for a roll).`);
-    if (unknown.length) parts.push(`Not found yet: ${unknown.length} sketch${unknown.length === 1 ? '' : 'es'}.`);
+    const plan = guaranteePlan(ctx, ids);
+    if (plan.ok) {
+      return { ready: false, plan: true, item: { kind: 'do', feat: `${f.id}/guarantee`,
+        text: `${label}: ${plan.adds ? `guarantee ${plural(plan.adds, 'sketch', 'sketches')}, then Redraw` : 'already guaranteed, Redraw to bring them in'}`,
+        sub: `Missing this Redraw: ${nameList(ctx, missing)}. ${plan.steps.join(' ')} After the Redraw, beat sketches until ${chain} all show in your Gallery, then line them up.` } };
+    }
+    const parts = [`Not in this Redraw: ${nameList(ctx, missing)}.`];
+    parts.push(`To guarantee them: ${plan.blockers.join('; ')}.`);
+    if (plan.slotLines.length) parts.push(`Your slots: ${plan.slotLines.join('; ')}.`);
     return { ready: false, item: { kind: 'locked', text: `${label}: ${ids.length - missing.length} of ${ids.length} in this Redraw`,
       sub: `Needs ${chain} side by side in the Gallery. ${parts.join(' ')}` } };
   }
@@ -262,6 +334,7 @@ function featsNow(ctx) {
     if (p && p.current >= p.target) items.push({ kind: 'do', feat: m.id, text: `${m.name}: done, waiting for the game`, sub: `${m.task} ${pctText(p)}. The game checks again on its next event (a victory, a Redraw, opening the Feats screen).` });
   }
   for (const r of f.gallery) if (r.ready) items.push(r.item);
+  for (const r of f.gallery) if (r.plan) items.push(r.item);
   for (const m of f.medals) {
     const ok = QUICK[m.id];
     if (!ok || !ok(ctx.state)) continue;
@@ -287,7 +360,7 @@ function featsClose(ctx) {
 function featsGallery(ctx) {
   if (!(ctx.data.feats || []).length) return [];
   const f = featState(ctx);
-  const waiting = f.gallery.filter((r) => !r.ready).map((r) => r.item);
+  const waiting = f.gallery.filter((r) => !r.ready && !r.plan).map((r) => r.item);
   if (!f.gallery.length) return [{ kind: 'ok', text: 'Every Gallery feat is done.' }];
   if (!waiting.length) return [{ kind: 'ok', text: 'Every open Gallery feat can be lined up now (see above).' }];
   return [{ kind: 'note', text: 'Sketches that must sit side by side in the Gallery',
