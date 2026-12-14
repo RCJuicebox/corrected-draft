@@ -1503,7 +1503,7 @@ function qePlan(ctx) {
   const items = [];
   if (h.set && h.minutes <= 0) {
     items.push({ kind: 'note', text: ctx.reset.mode === 'run' ? `This run is past your reset time (${h.label}).` : 'Your reset time has passed.',
-      sub: ctx.reset.mode === 'run' ? 'The plan starts again after your next Redraw.' : 'Set a new time above to plan the next stretch.' });
+      sub: ctx.reset.mode === 'run' ? 'The plan starts again after your next Redraw.' : 'Press Start above to count down again.' });
     return items;
   }
   const minutes = Math.max(1, h.minutes);
@@ -1516,13 +1516,23 @@ function qePlan(ctx) {
     return items;
   }
   ctx.qePlan = plan;
+  // Each brush set is named by the preset that holds it: one already saved in the game, else the
+  // Presets tab's suggestion for that slot, else the brushes themselves.
   const presets = col.presets || [];
-  const presetFor = (ids) => {
-    const i = presets.findIndex((p) => (p.brushIds || []).length === ids.length && ids.every((id) => p.brushIds.includes(id)));
-    return i < 0 ? '' : ` · preset ${i + 1}${presets[i].name ? ` “${presets[i].name}”` : ''}`;
+  const suggested = presetPlan(ctx);
+  const hotkey = (slot) => (slot <= 10 ? ` (Shift+${slot % 10})` : '');
+  const label = (ids, names) => {
+    if (!ids.length) return { text: 'no brush', how: '' };
+    const same = (list) => list.length === ids.length && ids.every((id) => list.includes(id));
+    const brushes = names.join(' + ');
+    const i = presets.findIndex((p) => same(p.brushIds || []));
+    if (i >= 0) return { text: `Preset ${i + 1}${presets[i].name ? ` “${presets[i].name}”` : ''}${hotkey(i + 1)}`, how: brushes };
+    const p = suggested.find((q) => q.picks.length && same(q.picks.map((x) => x.b.id)));
+    if (p) return { text: `Preset ${p.slot} “${p.name}”${hotkey(p.slot)}`, how: `${brushes}; not saved in the game yet: set it up as on the Presets tab` };
+    return { text: brushes, how: 'no preset holds this; equip by hand' };
   };
   const relevantText = (fx) => Object.entries(fx).map(([k, v]) => effectText(k, Number(Number(v).toPrecision(4)))).join(' + ') || 'no QE effect';
-  const setName = (seg) => (seg.names.length ? seg.names.join(' + ') : 'no brush');
+  const segText = (seg) => { const l = label(seg.ids, seg.names); return { text: l.text, sub: `${l.how ? `${l.how} · ` : ''}${relevantText(seg.effects)}` }; };
   const nowSet = new Set(col.equipped || []);
   const first = plan.segments[0];
   const wearing = first.ids.length === nowSet.size && first.ids.every((id) => nowSet.has(id));
@@ -1531,14 +1541,18 @@ function qePlan(ctx) {
   if (plan.brushesLocked) {
     items.push({ kind: 'skip', text: 'Brushes can’t be changed in this universe.', sub: horizonText });
   } else {
-    items.push({ kind: wearing ? 'ok' : 'do', text: wearing ? `Right brush now: ${setName(first)}, ${until}` : `Wear ${setName(first)} now, ${until}`,
-      sub: `${relevantText(first.effects)}${presetFor(first.ids)}.${ctx.reset && ctx.reset.mode === 'now' ? '' : ` ${horizonText}`}` });
+    const f = segText(first);
+    const isPreset = f.text.startsWith('Preset ');
+    items.push({ kind: wearing ? 'ok' : 'do',
+      text: wearing ? `Right ${isPreset ? 'preset' : 'brush'} now: ${f.text}, ${until}` : `${isPreset ? 'Load' : 'Wear'} ${f.text} now, ${until}`,
+      sub: `${f.sub}.${ctx.reset && ctx.reset.mode === 'now' ? '' : ` ${horizonText}`}` });
   }
   // The swap schedule.
   if (plan.segments.length > 1) {
     for (const seg of plan.segments) {
-      items.push({ kind: 'step', text: `${clockAt(ctx.now, seg.fromMin)} – ${seg.toMin >= minutes - 1e-9 ? 'reset' : clockAt(ctx.now, seg.toMin)} · ${setName(seg)}`,
-        sub: `${relevantText(seg.effects)}${presetFor(seg.ids)} · ${fmtSecs((seg.toMin - seg.fromMin) * 60)}` });
+      const t = segText(seg);
+      items.push({ kind: 'step', text: `${clockAt(ctx.now, seg.fromMin)} – ${seg.toMin >= minutes - 1e-9 ? 'reset' : clockAt(ctx.now, seg.toMin)} · ${t.text}`,
+        sub: `${t.sub} · ${fmtSecs((seg.toMin - seg.fromMin) * 60)}` });
     }
   }
   // What it is worth.
@@ -1546,8 +1560,8 @@ function qePlan(ctx) {
   const planGain = gainLog(plan.planEndLog);
   const cmp = [];
   const vsNow = plan.planRawLog - plan.current.rawLog;
-  cmp.push(`${ratioText(vsNow)} vs keeping ${plan.current.names.join(' + ') || 'no brush'} on (+${fmtLog(gainLog(plan.current.endLog))})`);
-  if (plan.segments.length > 1) cmp.push(`${ratioText(plan.planRawLog - plan.bestConstant.rawLog)} vs the best single choice, ${plan.bestConstant.names.join(' + ')}, all the way (+${fmtLog(gainLog(plan.bestConstant.endLog))})`);
+  cmp.push(`${ratioText(vsNow)} vs keeping ${label(plan.current.ids, plan.current.names).text.replace(/ \(Shift\+\d\)$/, '')} on (+${fmtLog(gainLog(plan.current.endLog))})`);
+  if (plan.segments.length > 1) cmp.push(`${ratioText(plan.planRawLog - plan.bestConstant.rawLog)} vs the best single choice, ${label(plan.bestConstant.ids, plan.bestConstant.names).text.replace(/ \(Shift\+\d\)$/, '')}, all the way (+${fmtLog(gainLog(plan.bestConstant.endLog))})`);
   const claim = plan.milestones.filter((e) => e.atMin === 0).map((e) => `${e.currency} M${e.level}`);
   const later = plan.milestones.filter((e) => e.atMin > 0).map((e) => `${e.currency} M${e.level} at ~${clockAt(ctx.now, e.atMin)}`);
   const ms = [...(claim.length ? [`claiming ${claim.join(', ')} now (they're ready)`] : []), ...later.map((t) => `reaching ${t}`)];

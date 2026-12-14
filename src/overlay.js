@@ -593,42 +593,59 @@ function renderStrategy(result) {
 }
 
 // ---------- Time to reset (Brush tab) ----------
-// Minutes until the player's next Redraw, "from now" (counts down) or "into each run" (minutes
-// after each Redraw). The QE plan on the Brush tab optimises brush swaps for that moment.
+// Minutes until the player's next Redraw, "from now" or "into each run" (minutes after each
+// Redraw). "From now" counts down once Start is pressed; until then the plan assumes the clock
+// starts now. The QE plan on the Brush tab optimises brush swaps for that moment.
 
-let reset = prefs.get('reset', null); // { mode, minutes, setAt }
+let reset = prefs.get('reset', null); // { mode, minutes, setAt } (setAt null: not started)
 const resetSetting = () => (reset && reset.minutes > 0 ? reset : null);
+const resetEnd = (r) => (r.mode === 'now' && r.setAt ? r.setAt + r.minutes * 60000 : null);
 
 function renderResetHint() {
-  const hint = $('reset-hint');
+  const hint = $('reset-hint'), start = $('reset-start');
   const r = resetSetting();
+  start.hidden = $('reset-mode').value === 'run';
+  start.disabled = !r;
+  const at = r ? resetEnd(r) : null;
+  start.textContent = at && at > Date.now() ? 'Restart' : 'Start';
   if (!r) { hint.textContent = 'Set it to plan brush swaps for the most QE by then.'; return; }
   if (r.mode === 'run') { hint.replaceChildren('Reset ', el('b', null, `${r.minutes} min`), ' into each run (after each Redraw).'); return; }
-  const at = r.setAt + r.minutes * 60000;
+  if (!at) { hint.replaceChildren('Not started: planning for ', el('b', null, `${r.minutes} min`), ' from now. Press Start when your countdown begins.'); return; }
   const left = Math.round((at - Date.now()) / 60000);
-  hint.replaceChildren(left > 0 ? 'Reset at ' : 'Reset time passed at ', el('b', null, clock(at)), left > 0 ? ` (in ${left} min).` : '. Enter a new time.');
+  hint.replaceChildren(left > 0 ? 'Reset at ' : 'Reset time passed at ', el('b', null, clock(at)), left > 0 ? ` (in ${left} min).` : '. Press Start to count down again.');
 }
 
 function initReset() {
-  const input = $('reset-min'), mode = $('reset-mode');
+  const input = $('reset-min'), mode = $('reset-mode'), start = $('reset-start');
   if (reset) {
     mode.value = reset.mode === 'run' ? 'run' : 'now';
-    // "From now" shows the minutes still left; once passed, the box clears.
-    const left = reset.mode === 'run' ? reset.minutes : Math.round(reset.minutes - (Date.now() - reset.setAt) / 60000);
-    input.value = left > 0 ? String(left) : '';
+    input.value = String(reset.minutes);
   }
-  let timer = null;
-  const commit = () => {
-    const v = Math.round(Number(input.value));
-    reset = v > 0 ? { mode: mode.value, minutes: v, setAt: Date.now() } : null;
+  const replan = () => {
     prefs.set('reset', reset);
     renderResetHint();
     if (activeTab === 'brush') { strategyShown = ''; pollStrategy(); }
+  };
+  let timer = null;
+  const commit = () => {
+    const v = Math.round(Number(input.value));
+    // A new length keeps a running countdown's start; switching mode stops it.
+    const keep = reset && reset.mode === mode.value && mode.value === 'now' ? reset.setAt || null : null;
+    reset = v > 0 ? { mode: mode.value, minutes: v, setAt: keep } : null;
+    replan();
   };
   input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(commit, 500); });
   input.addEventListener('change', () => { clearTimeout(timer); commit(); });
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter') input.blur(); });
   mode.addEventListener('change', commit);
+  start.addEventListener('click', () => {
+    clearTimeout(timer);
+    const v = Math.round(Number(input.value));
+    if (!(v > 0)) { input.focus(); return; }
+    reset = { mode: 'now', minutes: v, setAt: Date.now() };
+    replan();
+    toast(`Countdown started: reset at ${clock(reset.setAt + v * 60000)}.`);
+  });
   renderResetHint();
   setInterval(renderResetHint, 30000);
 }
