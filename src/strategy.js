@@ -249,7 +249,7 @@ function analyze(state, data, now = Date.now(), history = [], events = {}) {
   run('Shop auto-buy', shop);
   run('Multiverse', multiverse);
   // The Brush tab.
-  run('QE plan to your reset', qePlan, { tab: 'brush' });
+  run(ctx.reset && ctx.reset.mode === 'softcap' ? `QE plan to softcap ${Math.max(1, Math.round(Number(ctx.reset.softcap) || 20))}` : 'QE plan to your reset', qePlan, { tab: 'brush' });
   run('Pending brush', nextBrush, { tab: 'brush' });
   run('Brush tier chances', brushTierChances, { tab: 'brush' });
   // The Presets tab.
@@ -1501,29 +1501,77 @@ function milestoneEvents(ctx, minutes) {
   return out;
 }
 
-const clockAt = (now, min) => new Date(now + min * 60000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+// A clock time; with the weekday when it is most of a day away.
+const clockAt = (now, min) => {
+  const at = new Date(now + min * 60000);
+  const t = at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  return min > 18 * 60 ? `${at.toLocaleDateString([], { weekday: 'short' })} ${t}` : t;
+};
 const ratioText = (dLog) => (dLog < 0.0004 ? 'the same as' : dLog < 1 ? `×${Math.pow(10, dLog).toFixed(dLog < 0.04 ? 3 : 2)}` : `×${fmtLog(dLog)}`);
+
+// The softcap goal: the shortest time to a pending QE at the start of softcap tier `tier`, and the
+// brush plan that gets there. The plan with the most QE at a horizon is also the fastest way to a
+// QE target, so this searches over the horizon: the first one whose best plan reaches the target.
+const SOFTCAP_SEARCH_MAX_MIN = 14 * 24 * 60;
+function softcapGoal(ctx, tier, solve) {
+  const targetLog = tierStartLog(ctx.softcapBaseLog, tier);
+  if (!(ctx.softcapBaseLog > -Infinity)) return { none: true };
+  if (ctx.pendingLog >= targetLog) return { reached: true, targetLog };
+  const ok = (p) => p && p.planEndLog >= targetLog;
+  let lo = 0, hi = 5, plan = solve(hi);
+  if (!plan) return { none: true };
+  while (!ok(plan) && hi < SOFTCAP_SEARCH_MAX_MIN) { lo = hi; hi = Math.min(SOFTCAP_SEARCH_MAX_MIN, hi * 2); plan = solve(hi); }
+  if (!ok(plan)) return { unreachable: true, plan, targetLog, minutes: hi };
+  for (let guard = 0; guard < 20 && hi - lo > Math.max(1, hi * 0.01); guard++) {
+    const mid = (lo + hi) / 2;
+    const p = solve(mid);
+    if (ok(p)) { hi = mid; plan = p; } else lo = mid;
+  }
+  return { plan, targetLog, minutes: hi };
+}
 
 function qePlan(ctx) {
   const col = ctx.mv.collectibles || {};
   const all = col.brushes || [];
   if (!ctx.universe) return [];
-  const h = resetHorizon(ctx);
   const items = [];
-  if (h.set && h.minutes <= 0) {
-    items.push({ kind: 'note', text: ctx.reset.mode === 'run' ? `This run is past your reset time (${h.label}).` : 'Your reset time has passed.',
-      sub: ctx.reset.mode === 'run' ? 'The plan starts again after your next Redraw.' : 'Press Start above to count down again.' });
-    return items;
-  }
-  const minutes = Math.max(1, h.minutes);
   const hands = (ctx.mv.firstClearPerkIds || []).includes('second-brush-slot') ? 2 : 1;
   const brushes = all.map((b, i) => ({ id: b.id, name: matrixBrushName(b, i), effects: b.effects || {}, bad: b.toBeRecycled })).filter((b) => !b.bad);
-  const events = milestoneEvents(ctx, minutes);
-  const plan = planBrushes({ state: ctx.state, currencies: ctx.currencies, universe: ctx.universe, brushes, hands, equippedIds: col.equipped || [], minutes, milestoneEvents: events });
-  if (!plan) {
-    items.push({ kind: 'skip', text: 'No QE to plan for yet.', sub: 'Pending QE comes from Graphite Concepts once Graphite reaches Milestone 1.' });
-    return items;
+  const solve = (m) => planBrushes({ state: ctx.state, currencies: ctx.currencies, universe: ctx.universe, brushes, hands, equippedIds: col.equipped || [], minutes: m, milestoneEvents: milestoneEvents(ctx, m) });
+  const noQe = { kind: 'skip', text: 'No QE to plan for yet.', sub: 'Pending QE comes from Graphite Concepts once Graphite reaches Milestone 1.' };
+  // Goal: a softcap tier (the fastest way there), or a reset time (the most QE by then).
+  const goalTier = ctx.reset && ctx.reset.mode === 'softcap' ? Math.max(1, Math.round(Number(ctx.reset.softcap) || 20)) : null;
+  let h, plan, minutes;
+  if (goalTier) {
+    const nowTier = softcapTier(ctx.pendingLog, ctx.softcapBaseLog);
+    const tierNow = nowTier ? `You're at softcap ${nowTier}` : "You're not at the softcap yet";
+    const g = softcapGoal(ctx, goalTier, solve);
+    if (g.none) { items.push(noQe); return items; }
+    if (g.reached) {
+      items.push({ kind: 'ok', text: `You're at softcap ${nowTier}, past your goal of ${goalTier}.`,
+        sub: `Pending QE ${fmtLog(ctx.pendingLog)}; softcap ${goalTier} starts at ${fmtLog(g.targetLog)}. Redraw when you're ready, or raise the goal above.` });
+      return items;
+    }
+    if (g.unreachable) {
+      const reach = g.plan ? softcapTier(g.plan.planEndLog, ctx.softcapBaseLog) : nowTier;
+      items.push({ kind: 'note', text: `Softcap ${goalTier} is out of reach for now: not within two weeks.`,
+        sub: `${tierNow} (pending ${fmtLog(ctx.pendingLog)}); softcap ${goalTier} starts at ${fmtLog(g.targetLog)}. With your current Concept Milestones the best brush plan gets ${reach ? `to about softcap ${reach}` : 'nowhere near the softcap'} in two weeks. More Milestones (Plan tab) raise that a lot; or lower the goal above for a path now.` });
+      return items;
+    }
+    plan = g.plan;
+    minutes = g.minutes;
+    h = { minutes, set: true, label: `softcap ${goalTier}`, tier: goalTier, nowTier };
+  } else {
+    h = resetHorizon(ctx);
+    if (h.set && h.minutes <= 0) {
+      items.push({ kind: 'note', text: ctx.reset.mode === 'run' ? `This run is past your reset time (${h.label}).` : 'Your reset time has passed.',
+        sub: ctx.reset.mode === 'run' ? 'The plan starts again after your next Redraw.' : 'Press Start above to count down again.' });
+      return items;
+    }
+    minutes = Math.max(1, h.minutes);
+    plan = solve(minutes);
   }
+  if (!plan) { items.push(noQe); return items; }
   ctx.qePlan = plan;
   // Each brush set is named by the preset that holds it: one already saved in the game, else the
   // Presets tab's suggestion for that slot, else the brushes themselves.
@@ -1545,8 +1593,11 @@ function qePlan(ctx) {
   const nowSet = new Set(col.equipped || []);
   const first = plan.segments[0];
   const wearing = first.ids.length === nowSet.size && first.ids.every((id) => nowSet.has(id));
-  const until = plan.segments.length > 1 ? `until ${clockAt(ctx.now, first.toMin)} (${fmtSecs(first.toMin * 60)})` : 'until your reset';
-  const horizonText = `Reset at ${clockAt(ctx.now, minutes)}, in ${fmtSecs(minutes * 60)}${h.set ? '' : ` (${h.label}: set your reset time above)`}.`;
+  const endWord = h.tier ? `softcap ${h.tier}` : 'reset';
+  const until = plan.segments.length > 1 ? `until ${clockAt(ctx.now, first.toMin)} (${fmtSecs(first.toMin * 60)})` : `until ${h.tier ? endWord : 'your reset'}`;
+  const horizonText = h.tier
+    ? `Softcap ${h.tier} at about ${clockAt(ctx.now, minutes)}, in ${fmtSecs(minutes * 60)} (${h.nowTier ? `you're at softcap ${h.nowTier} now` : 'below the softcap now'}).`
+    : `Reset at ${clockAt(ctx.now, minutes)}, in ${fmtSecs(minutes * 60)}${h.set ? '' : ` (${h.label}: set your reset time above)`}.`;
   if (plan.brushesLocked) {
     items.push({ kind: 'skip', text: 'Brushes can’t be changed in this universe.', sub: horizonText });
   } else {
@@ -1554,13 +1605,13 @@ function qePlan(ctx) {
     const isPreset = f.text.startsWith('Preset ');
     items.push({ kind: wearing ? 'ok' : 'do',
       text: wearing ? `Right ${isPreset ? 'preset' : 'brush'} now: ${f.text}, ${until}` : `${isPreset ? 'Load' : 'Wear'} ${f.text} now, ${until}`,
-      sub: `${f.sub}.${ctx.reset && ctx.reset.mode === 'now' ? '' : ` ${horizonText}`}` });
+      sub: `${f.sub}.${ctx.reset && ctx.reset.mode === 'now' && !h.tier ? '' : ` ${horizonText}`}` });
   }
   // The swap schedule.
   if (plan.segments.length > 1) {
     for (const seg of plan.segments) {
       const t = segText(seg);
-      items.push({ kind: 'step', text: `${clockAt(ctx.now, seg.fromMin)} – ${seg.toMin >= minutes - 1e-9 ? 'reset' : clockAt(ctx.now, seg.toMin)} · ${t.text}`,
+      items.push({ kind: 'step', text: `${clockAt(ctx.now, seg.fromMin)} – ${seg.toMin >= minutes - 1e-9 ? endWord : clockAt(ctx.now, seg.toMin)} · ${t.text}`,
         sub: `${t.sub} · ${fmtSecs((seg.toMin - seg.fromMin) * 60)}` });
     }
   }
@@ -1574,8 +1625,18 @@ function qePlan(ctx) {
   const claim = plan.milestones.filter((e) => e.atMin === 0).map((e) => `${e.currency} M${e.level}`);
   const later = plan.milestones.filter((e) => e.atMin > 0).map((e) => `${e.currency} M${e.level} at ~${clockAt(ctx.now, e.atMin)}`);
   const ms = [...(claim.length ? [`claiming ${claim.join(', ')} now (they're ready)`] : []), ...later.map((t) => `reaching ${t}`)];
+  const assumes = `${ms.length ? ` Assumes ${ms.join(' and ')}${later.length ? ' (at your current earning rate)' : ''}.` : ''} Worked out with the game’s own Concept and softcap math from your save; QE from other sources and Temporal Skips are not included.`;
+  if (h.tier) {
+    const tierOf = (l) => softcapTier(l, ctx.softcapBaseLog);
+    const alt = [`keeping ${label(plan.current.ids, plan.current.names).text.replace(/ \(Shift\+\d\)$/, '')} on gets to softcap ${tierOf(plan.current.endLog)}`];
+    if (plan.segments.length > 1) alt.push(`the best single choice, ${label(plan.bestConstant.ids, plan.bestConstant.names).text.replace(/ \(Shift\+\d\)$/, '')}, gets to softcap ${tierOf(plan.bestConstant.endLog)}`);
+    items.push({ kind: 'meter', text: `Softcap ${h.tier} in ${fmtSecs(minutes * 60)}, at about ${clockAt(ctx.now, minutes)}`,
+      sub: `Pending QE ${fmtLog(ctx.pendingLog)} now (${h.nowTier ? `softcap ${h.nowTier}` : 'below the softcap'}); softcap ${h.tier} starts at ${fmtLog(tierStartLog(ctx.softcapBaseLog, h.tier))}. In the same time, ${alt.join(', and ')}.${assumes}`,
+      bar: Math.max(0, Math.min(1, h.nowTier / h.tier)) });
+    return items;
+  }
   items.push({ kind: 'meter', text: `+${fmtLog(planGain)} QE by the reset (${fmtLog(plan.planEndLog)} pending)`,
-    sub: `That's ${cmp.join('; ')}.${ms.length ? ` Assumes ${ms.join(' and ')}${later.length ? ' (at your current earning rate)' : ''}.` : ''} Worked out with the game’s own Concept and softcap math from your save; QE from other sources and Temporal Skips are not included.` });
+    sub: `That's ${cmp.join('; ')}.${assumes}` });
   return items;
 }
 

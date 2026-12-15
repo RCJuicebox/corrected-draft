@@ -592,17 +592,33 @@ function renderStrategy(result) {
   renderMatrix(result.ok ? result.matrix : null);
 }
 
-// ---------- Time to reset (Brush tab) ----------
-// Minutes until the player's next Redraw, "from now" or "into each run" (minutes after each
-// Redraw). "From now" counts down once Start is pressed; until then the plan assumes the clock
-// starts now. The QE plan on the Brush tab optimises brush swaps for that moment.
+// ---------- Time to reset / softcap goal (Brush tab) ----------
+// The QE plan on the Brush tab works toward one of two goals, picked in the bar's title:
+//  - Time to reset: minutes until the player's next Redraw, "from now" or "into each run"
+//    (minutes after each Redraw). "From now" counts down once Start is pressed; until then the
+//    plan assumes the clock starts now. The plan finds the most QE by then.
+//  - Softcap goal: a softcap tier to reach (20 by default). The plan finds the fastest brush
+//    path there.
 
 let reset = prefs.get('reset', null); // { mode, minutes, setAt } (setAt null: not started)
-const resetSetting = () => (reset && reset.minutes > 0 ? reset : null);
+let resetGoal = prefs.get('resetGoal', 'time'); // 'time' | 'softcap'
+let softcapGoal = prefs.get('softcapGoal', 20);
+const resetSetting = () => {
+  if (resetGoal === 'softcap') return { mode: 'softcap', softcap: softcapGoal };
+  return reset && reset.minutes > 0 ? reset : null;
+};
 const resetEnd = (r) => (r.mode === 'now' && r.setAt ? r.setAt + r.minutes * 60000 : null);
 
 function renderResetHint() {
   const hint = $('reset-hint'), start = $('reset-start');
+  const soft = resetGoal === 'softcap';
+  for (const id of ['reset-min', 'reset-min-unit', 'reset-mode']) $(id).hidden = soft;
+  for (const id of ['reset-tier', 'reset-tier-unit']) $(id).hidden = !soft;
+  if (soft) {
+    start.hidden = true;
+    hint.replaceChildren('Fastest brush path to ', el('b', null, `softcap ${softcapGoal}`), ' this run.');
+    return;
+  }
   const r = resetSetting();
   start.hidden = $('reset-mode').value === 'run';
   start.disabled = !r;
@@ -617,10 +633,13 @@ function renderResetHint() {
 
 function initReset() {
   const input = $('reset-min'), mode = $('reset-mode'), start = $('reset-start');
+  const goal = $('reset-goal'), tier = $('reset-tier');
   if (reset) {
     mode.value = reset.mode === 'run' ? 'run' : 'now';
     input.value = String(reset.minutes);
   }
+  goal.value = resetGoal === 'softcap' ? 'softcap' : 'time';
+  tier.value = String(softcapGoal);
   const replan = () => {
     prefs.set('reset', reset);
     renderResetHint();
@@ -636,8 +655,26 @@ function initReset() {
   };
   input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(commit, 500); });
   input.addEventListener('change', () => { clearTimeout(timer); commit(); });
-  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') input.blur(); });
+  for (const box of [input, tier]) box.addEventListener('keydown', (e) => { if (e.key === 'Enter') box.blur(); });
   mode.addEventListener('change', commit);
+  goal.addEventListener('change', () => {
+    resetGoal = goal.value === 'softcap' ? 'softcap' : 'time';
+    prefs.set('resetGoal', resetGoal);
+    replan();
+  });
+  const commitTier = () => {
+    const v = Math.round(Number(tier.value));
+    if (!(v >= 1)) return;
+    softcapGoal = Math.min(999, v);
+    prefs.set('softcapGoal', softcapGoal);
+    replan();
+  };
+  tier.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(commitTier, 500); });
+  tier.addEventListener('change', () => {
+    clearTimeout(timer);
+    if (!(Math.round(Number(tier.value)) >= 1)) tier.value = String(softcapGoal);
+    commitTier();
+  });
   start.addEventListener('click', () => {
     clearTimeout(timer);
     const v = Math.round(Number(input.value));

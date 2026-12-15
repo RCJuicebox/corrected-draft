@@ -163,10 +163,17 @@
 
   <section class="panel scroll" id="tab-brush" hidden>
     <div class="reset-bar">
-      <label class="reset-label" for="reset-min"><span data-icon="clock"></span>Time to reset</label>
+      <div class="reset-label"><span data-icon="clock" id="reset-icon"></span>
+        <select id="reset-goal" class="reset-goal" aria-label="Plan the brushes for">
+          <option value="time">Time to reset</option>
+          <option value="softcap">Softcap goal</option>
+        </select>
+      </div>
       <div class="reset-fields">
         <input id="reset-min" type="number" min="1" max="100000" step="1" placeholder="—" inputmode="numeric" aria-label="Minutes until your reset">
-        <span class="reset-unit">min</span>
+        <span class="reset-unit" id="reset-min-unit">min</span>
+        <span class="reset-unit" id="reset-tier-unit" hidden>tier</span>
+        <input id="reset-tier" type="number" min="1" max="999" step="1" placeholder="20" inputmode="numeric" aria-label="Softcap tier to reach" hidden>
         <select id="reset-mode" aria-label="Counted from">
           <option value="now">from now</option>
           <option value="run">into each run</option>

@@ -565,5 +565,14 @@ button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); 
 .reset-fields input:focus, .reset-fields select:focus { outline: none; border-color: var(--accent); }
 .reset-fields .btn[hidden] { display: none; }
 .reset-unit { color: var(--text-2); font-size: 12.5px; }
+.reset-fields [hidden] { display: none; }
+/* The goal picker reads as the bar's title. */
+.reset-goal {
+  height: 28px; margin-left: -4px; padding: 0 2px; border: 1px solid transparent; border-radius: var(--r-sm);
+  background: transparent; color: var(--text); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
+}
+.reset-goal:hover { background: var(--surface-3); }
+.reset-goal:focus { outline: none; border-color: var(--accent); }
+.reset-goal option { background: var(--surface); }
 .reset-hint { flex-basis: 100%; margin: 0; color: var(--text-2); font-size: 12px; line-height: 1.45; }
 .reset-hint b { color: var(--text); font-weight: 600; }
