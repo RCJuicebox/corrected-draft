@@ -2005,6 +2005,14 @@ function keptSkillRows(ctx, ids) {
   });
 }
 
+// The cost of a skill's next level and whether you can pay it.
+function skillCostText(ctx, st) {
+  const when = st.locked ? `Locked: ${st.locked}`
+    : st.costLog <= ctx.quintessenceLog ? 'Affordable now'
+      : st.costLog <= addLog(ctx.quintessenceLog, ctx.pendingLog) ? 'Affordable after a Redraw' : 'Not affordable yet';
+  return `${fmtLog(st.costLog)} QE · ${when}`;
+}
+
 function keptSkillItem(ctx, r) {
   const max = r.s.maxLevel || 0;
   const desc = (r.s.description || '').trim();
@@ -2014,15 +2022,11 @@ function keptSkillItem(ctx, r) {
     parts.push(r.kept >= r.level ? `Already kept at lv ${r.kept}.${room}`
       : r.kept > 0 ? `Kept level goes from ${r.kept} to ${r.level} when you reincarnate.${room}`
         : `Kept at lv ${r.level} when you reincarnate.${room}`);
+    if (r.st && !r.st.maxed && max !== 1) parts.push(`Next rank (lv ${r.level + 1}): ${skillCostText(ctx, r.st)}.`);
     return { kind: 'have', text: `✓ ${r.s.name}  (${skillLevelText(r.level, max)})`, sub: parts.join(' ') };
   }
   if (r.kept > 0) parts.push(`Already kept at lv ${r.kept}.`);
-  if (r.st) {
-    const when = r.st.locked ? `Locked: ${r.st.locked}`
-      : r.st.costLog <= ctx.quintessenceLog ? 'Affordable now'
-        : r.st.costLog <= addLog(ctx.quintessenceLog, ctx.pendingLog) ? 'Affordable after a Redraw' : 'Not affordable yet';
-    parts.push(`${fmtLog(r.st.costLog)} QE · ${when}.`);
-  }
+  if (r.st) parts.push(`${skillCostText(ctx, r.st)}.`);
   return { kind: r.kept > 0 ? 'skip' : 'missing', text: `✗ ${r.s.name}  (not purchased)`, sub: parts.join(' ') };
 }
 
