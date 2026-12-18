@@ -538,6 +538,9 @@ function sectionPills(section) {
   if (todo) pills.push(pill(section.title === 'Do now' ? String(todo) : `${todo} to do`, 'accent'));
   const missing = count('missing');
   if (missing) pills.push(pill(`${missing} missing`, 'warn'));
+  const partial = count('partial');
+  if (partial) pills.push(pill(`${partial} in progress`, 'info'));
+  if (section.complete) pills.push(pill('complete', 'good'));
   const warn = count('warn');
   if (warn) pills.push(pill(`${warn} problem${warn > 1 ? 's' : ''}`, 'bad'));
   return pills;

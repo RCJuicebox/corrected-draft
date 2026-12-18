@@ -260,11 +260,11 @@ function analyze(state, data, now = Date.now(), history = [], events = {}) {
   // The Uni Skills tab.
   run('Records to beat here', recordsHere, { tab: 'uni' });
   run('Your universe records', universeRecords, { tab: 'uni' });
-  run('Skills this universe keeps', uniSkills, { tab: 'uni' });
-  for (const u of clearedUniverses(ctx)) {
-    // Open while some of its skills are not purchased yet, or not at their max rank.
-    const unfinished = keptSkillRows(ctx, u.preservedSkills).some((r) => r.level === 0 || (r.s.maxLevel > 1 && r.level < r.s.maxLevel));
-    run(`Skills kept from ${universeLabel(u)}`, (c) => clearedUniverseSkills(c, u), { tab: 'uni', collapsed: !unfinished });
+  run('Skills this universe keeps', uniSkills, { tab: 'uni', complete: ctx.universe ? skillsComplete(ctx, ctx.universe.preservedSkills || []) : false });
+  // Cleared universes still to finish first, open; complete ones (every skill at max rank) last, collapsed.
+  const cleared = clearedUniverses(ctx).map((u) => ({ u, complete: skillsComplete(ctx, u.preservedSkills) }));
+  for (const { u, complete } of [...cleared.filter((x) => !x.complete), ...cleared.filter((x) => x.complete)]) {
+    run(`Skills kept from ${universeLabel(u)}`, (c) => clearedUniverseSkills(c, u), { tab: 'uni', collapsed: complete, complete });
   }
   // The Feats tab.
   run('Feats you can do now', feats.featsNow, { tab: 'feats' });
@@ -1994,6 +1994,11 @@ function medalAdvice(ctx, purchased, unenhanced) {
 // firstClear.preservedSkills) at the higher of its current level and the level already kept
 // (multiverse.preservedSkillLevels). A skill you never bought has no level to keep.
 function skillLevelText(level, max) { return max > 0 ? `lv ${level}/${max}` : `lv ${level}`; }
+
+// Every skill bought, and every leveled one at its max rank.
+function skillsComplete(ctx, ids) {
+  return ids.length > 0 && keptSkillRows(ctx, ids).every((r) => r.level > 0 && !(r.s.maxLevel > 1 && r.level < r.s.maxLevel));
+}
 
 // One row per skill: purchased or not, and what reincarnating would keep.
 function keptSkillRows(ctx, ids) {
