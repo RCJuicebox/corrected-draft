@@ -22,6 +22,7 @@ const ICONS = {
   target: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3.2"/>',
   repeat: '<path d="M5 11a7 7 0 0 1 12-4.9L19 8M19 4v4h-4"/><path d="M19 13a7 7 0 0 1-12 4.9L5 16M5 20v-4h4"/>',
   check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+  half: '<circle cx="12" cy="12" r="7.5"/><path d="M12 4.5a7.5 7.5 0 0 0 0 15z" class="fill"/>',
   cross: '<path d="M7 7l10 10M17 7L7 17"/>',
   alert: '<path d="M12 4l9 16H3z"/><path d="M12 10v4.5M12 17.3v.2"/>',
   bulb: '<path d="M9.5 18h5M10.5 21h3"/><path d="M12 3a6 6 0 0 0-3.6 10.8c.7.5 1.1 1.3 1.1 2.1V16h5v-.1c0-.8.4-1.6 1.1-2.1A6 6 0 0 0 12 3z"/>',

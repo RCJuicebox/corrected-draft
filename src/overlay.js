@@ -502,7 +502,7 @@ function group(id, title, { open = true, hero = false, pills = [], dot = null } 
 }
 
 const KIND_ICONS = {
-  do: 'arrow', focus: 'target', farm: 'repeat', have: 'check', ok: 'check',
+  do: 'arrow', focus: 'target', farm: 'repeat', have: 'check', partial: 'half', ok: 'check',
   risky: 'alert', missing: 'cross', warn: 'alert', tip: 'bulb', skip: 'dash', locked: 'lock', meter: 'meter', step: 'clock',
 };
 

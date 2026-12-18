@@ -326,6 +326,7 @@ button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); 
 .k-have .kind, .k-ok .kind { background: var(--good-bg); color: var(--good); }
 .k-risky .kind, .k-missing .kind { background: var(--warn-bg); color: var(--warn); }
 .k-warn .kind { background: var(--bad-bg); color: var(--bad); }
+.k-partial .kind { background: var(--info-bg); color: var(--info); }
 .k-tip .kind { background: var(--info-bg); color: var(--info); }
 .k-meter .kind { color: var(--text-2); }
 .k-skip .item-title, .k-locked .item-title { color: var(--text-2); font-weight: 500; }

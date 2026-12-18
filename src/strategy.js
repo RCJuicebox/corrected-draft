@@ -262,9 +262,9 @@ function analyze(state, data, now = Date.now(), history = [], events = {}) {
   run('Your universe records', universeRecords, { tab: 'uni' });
   run('Skills this universe keeps', uniSkills, { tab: 'uni' });
   for (const u of clearedUniverses(ctx)) {
-    // Open while some of its skills are not purchased yet.
-    const missing = u.preservedSkills.some((id) => !(num((ctx.state.skillLevels || {})[id]) > 0));
-    run(`Cleared: ${universeLabel(u)}`, (c) => clearedUniverseSkills(c, u), { tab: 'uni', collapsed: !missing });
+    // Open while some of its skills are not purchased yet, or not at their max rank.
+    const unfinished = keptSkillRows(ctx, u.preservedSkills).some((r) => r.level === 0 || (r.s.maxLevel > 1 && r.level < r.s.maxLevel));
+    run(`Skills kept from ${universeLabel(u)}`, (c) => clearedUniverseSkills(c, u), { tab: 'uni', collapsed: !unfinished });
   }
   // The Feats tab.
   run('Feats you can do now', feats.featsNow, { tab: 'feats' });
@@ -2023,7 +2023,8 @@ function keptSkillItem(ctx, r) {
       : r.kept > 0 ? `Kept level goes from ${r.kept} to ${r.level} when you reincarnate.${room}`
         : `Kept at lv ${r.level} when you reincarnate.${room}`);
     if (r.st && !r.st.maxed && max !== 1) parts.push(`Next rank (lv ${r.level + 1}): ${skillCostText(ctx, r.st)}.`);
-    return { kind: 'have', text: `✓ ${r.s.name}  (${skillLevelText(r.level, max)})`, sub: parts.join(' ') };
+    const partial = max > 1 && r.level < max; // bought, but more ranks left to buy
+    return { kind: partial ? 'partial' : 'have', text: `${partial ? '' : '✓ '}${r.s.name}  (${skillLevelText(r.level, max)})`, sub: parts.join(' ') };
   }
   if (r.kept > 0) parts.push(`Already kept at lv ${r.kept}.`);
   if (r.st) parts.push(`${skillCostText(ctx, r.st)}.`);
@@ -2150,8 +2151,12 @@ function clearedUniverses(ctx) {
 function clearedUniverseSkills(ctx, u) {
   const rows = keptSkillRows(ctx, u.preservedSkills);
   const bought = rows.filter((r) => r.level > 0).length;
-  return [{ kind: 'note', text: `${bought} of ${rows.length} purchased`,
-    sub: bought < rows.length ? 'Cleared, so buy the rest in any universe and they are kept from your next reincarnation.' : 'All purchased.' },
+  const partial = rows.filter((r) => r.level > 0 && r.s.maxLevel > 1 && r.level < r.s.maxLevel);
+  const ranks = partial.length ? `${partial.length} not at max rank` : '';
+  return [{ kind: 'note', text: `${bought} of ${rows.length} purchased${ranks ? ` · ${ranks}` : ''}`,
+    sub: bought < rows.length || partial.length
+      ? `You cleared this universe, so skills and ranks you buy in any universe are kept from your next reincarnation.${partial.length ? ` More ranks to buy: ${partial.map((r) => `${r.s.name} (${r.level}/${r.s.maxLevel})`).join(', ')}.` : ''}`
+      : 'All purchased at max rank.' },
   ...rows.map((r) => keptSkillItem(ctx, r))];
 }
 
