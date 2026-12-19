@@ -2,8 +2,8 @@ const { app, BrowserWindow, desktopCapturer, ipcMain, screen } = require('electr
 const fs = require('fs');
 const path = require('path');
 const { loadData } = require('./refs');
-const { analyze, codeAlerts, featAlerts, lg } = require('./strategy');
-const { redrawList } = require('./redraw');
+const { analyze, codeAlerts, featAlerts, winChances, lg } = require('./strategy');
+const { redrawList, firstWinRemovals } = require('./redraw');
 const { autoUpdater } = require('electron-updater');
 
 const GAME_WINDOW_TITLE = 'Rejected Draft';
@@ -104,6 +104,7 @@ function readSaveState() {
   const save = newestSave();
   if (!save) return null;
   saveAgeMs = Date.now() - save.mtime;
+  saveMtime = save.mtime;
   return JSON.parse(Buffer.from(fs.readFileSync(save.file, 'utf8'), 'base64').toString('utf8')).state;
 }
 
@@ -112,6 +113,7 @@ function readSaveState() {
 let strategyData = null;
 let lastStrategy = null;
 let saveAgeMs = 0; // how old the save file was at the last read
+let saveMtime = 0; // when the save file read last was written
 
 // Pending-QE and earned-currency readings over the last 40 minutes, for the doubling time on the Strategy tab.
 // Fed by every save read (the timers poll every 5 s even while the tab is closed).
@@ -184,6 +186,22 @@ ipcMain.handle('strategy', (_e, opts) => {
 });
 
 // ---------- Redraw tab ----------
+// First-win removals for the Redraw tab (universes with that rule only). The win chances come
+// from the fight simulator, so they are worked out once per save write, not on every 2 s poll.
+let chanceCache = { mtime: -1, chances: {} };
+function removalsFor(state) {
+  const base = firstWinRemovals(state, strategyData);
+  if (!base) return null;
+  if (chanceCache.mtime !== saveMtime) {
+    const ids = new Set();
+    for (const row of base.rows) { ids.add(row.id); if (row.removes) ids.add(row.removes.id); }
+    let chances = {};
+    try { chances = winChances(state, strategyData, [...ids]); } catch { /* shown without odds */ }
+    chanceCache = { mtime: saveMtime, chances };
+  }
+  return firstWinRemovals(state, strategyData, chanceCache.chances);
+}
+
 // The Rough-and-up sketches rolled in the current Redraw (see redraw.js). Polled every 2 s while
 // the tab is open; the game itself only rewrites the save about every 10 s.
 ipcMain.handle('redraw', () => {
@@ -191,7 +209,7 @@ ipcMain.handle('redraw', () => {
   try {
     const state = readSaveState();
     if (!state) return { ok: false, error: 'No Rejected Draft save found yet.' };
-    return { ok: true, ...redrawList(state, strategyData.sketchInfo), saveAgeMs, readAt: Date.now() };
+    return { ok: true, ...redrawList(state, strategyData.sketchInfo), removals: removalsFor(state), saveAgeMs, readAt: Date.now() };
   } catch (err) {
     return { ok: false, retry: true, error: `Could not read the save: ${err.message}` };
   }

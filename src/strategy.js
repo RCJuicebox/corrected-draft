@@ -2248,4 +2248,16 @@ function featAlerts(state, data, now = Date.now()) {
   }
 }
 
-module.exports = { analyze, codeAlerts, featAlerts, estimateFight, averageHitEstimate, softcapTier, fmtLog, lg };
+// Win chance (0–1) against each of `ids`, hidden sketches included, for the Redraw tab.
+function winChances(state, data, ids) {
+  const ctx = buildContext(state, data, Date.now(), []);
+  const known = new Map(ctx.fights.map((f) => [f.id, f.winRate]));
+  const out = {};
+  for (const id of ids) {
+    if (known.has(id)) out[id] = known.get(id);
+    else if (ctx.info.has(id)) out[id] = estimateFight(ctx.P, ctx.info.get(id), ctx.universe, ctx.ta).winRate;
+  }
+  return out;
+}
+
+module.exports = { analyze, codeAlerts, featAlerts, estimateFight, averageHitEstimate, winChances, softcapTier, fmtLog, lg };

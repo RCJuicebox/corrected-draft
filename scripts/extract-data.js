@@ -407,7 +407,7 @@ function formatPlain(v) {
 // ---------- main ----------
 
 // Bump when the shape of sketches.json changes, so the app re-extracts.
-const DATA_VERSION = 11;
+const DATA_VERSION = 12;
 const QUESTION_TYPES = ['rarity', 'name', 'flavor', 'stat', 'artist', 'hp', 'attack'];
 
 const RARITIES = ['scrap', 'rough', 'framed', 'opus', 'masterpiece'];
@@ -520,6 +520,8 @@ function extract(gameDir = DEFAULT_GAME_DIR, outDir = DEFAULT_OUT_DIR) {
     // immunities is a list of stat names; vulnerability is [stat, multiplier]. Both stay lists.
     stats: Object.fromEntries(Object.entries(s.stats).map(([k, v]) => [k, Array.isArray(v)
       ? v.map((x) => (typeof x === 'string' ? x : finite(x))).filter((x) => x !== null) : finite(v)]).filter(([, v]) => v !== null)),
+    // Stats each win adds to yours ({stat, amount}), e.g. attack, maxHp, armor.
+    statRewards: (s.rewards || []).map((r) => ({ stat: r.statName, amount: finite(r.amount) })).filter((r) => typeof r.stat === 'string' && r.amount !== null),
     rewards: (s.currencyRewards || []).map((c) => ({ currency: c.name, amount: finite(c.amount) || 0 })),
   }));
   const thresholds = Object.values(dataExports).find((v) => Array.isArray(v) && v.length >= 5 &&

@@ -849,6 +849,46 @@ function redrawRow(s, maxVictories) {
   return row;
 }
 
+// First-win removals (universes where the first win on a sketch removes another one).
+const STAT_SHORT = { attack: 'ATK', maxHp: 'HP', armor: 'Armor' };
+const statShort = (stat) => STAT_SHORT[stat] || stat.replace(/([A-Z])/g, ' $1').replace(/^./, (c) => c.toUpperCase());
+const gainText = (gains) => gains.map((g) => `${statShort(g.stat)} ${g.amount < 0 ? '' : '+'}${Number(g.amount.toPrecision(3)).toLocaleString('en-US')}`).join(' · ');
+const chanceText = (c) => (c === null ? '' : c >= 0.995 ? '100%' : c > 0 && c < 0.01 ? '<1%' : `${Math.round(c * 100)}%`);
+
+function removalRow(r) {
+  const row = el('div', 'sketch-row');
+  row.append(el('span', `rar-dot r-${r.rarity}`));
+  const name = el('span', 'sk-name', r.name);
+  if (r.gains.length) name.append(el('span', 'sk-sub', gainText(r.gains)));
+  const gone = el('span', 'sk-sub removes');
+  if (r.removes) {
+    const x = r.removes;
+    gone.append('→ removes ', el('b', x.key ? 'hit' : '', x.name), ` (${x.rarity}${x.gains.length ? ` · ${gainText(x.gains)}` : ''}${x.chance !== null ? ` · ${chanceText(x.chance)} win` : ''})`);
+  } else gone.append('→ removes nothing');
+  name.append(gone);
+  const tags = el('span', 'tags');
+  if (r.removes && r.removes.key) tags.append(pill(`Removes ${r.removes.gains.filter((g) => STAT_SHORT[g.stat]).map((g) => STAT_SHORT[g.stat]).join('/')}`, 'warn'));
+  if (r.chance !== null) tags.append(pill(`${chanceText(r.chance)} win`, r.chance >= 0.9 ? 'good' : r.chance >= 0.35 ? 'info' : ''));
+  if (r.hidden) tags.append(pill('Hidden'));
+  row.append(name, tags);
+  return row;
+}
+
+function removalsGroup(rm) {
+  const hits = rm.rows.filter((r) => r.removes && r.removes.key).length;
+  const pills = [pill(String(rm.rows.length))];
+  if (hits) pills.push(pill(`${hits} remove ATK/HP/Armor`, 'warn'));
+  const details = group('redraw:removals', 'First win removes', { open: true, pills });
+  const list = el('div', 'items');
+  list.append(el('div', 'meta-line', 'Each sketch not beaten yet this Redraw, and the sketch its first win would remove right now. '
+    + 'It changes after every first win; ATK/HP/Armor sketches are listed first.'
+    + (rm.removedSoFar ? ` ${rm.removedSoFar} removed so far this Redraw.` : '')));
+  if (!rm.rows.length) list.append(el('div', 'sketch-row none', 'Every sketch is beaten this Redraw'));
+  for (const r of rm.rows) list.append(removalRow(r));
+  details.append(list);
+  return details;
+}
+
 function statChip(n, label, hot) {
   const c = el('div', `stat-chip${hot ? ' hot' : ''}`);
   c.append(el('span', 'n', String(n)), el('span', 'l', label));
@@ -875,7 +915,7 @@ function renderRedraw(r) {
   }
   flashedRedraw = r.redrawCount;
 
-  const key = JSON.stringify([r.redrawCount, r.scrapCount, r.groups]);
+  const key = JSON.stringify([r.redrawCount, r.scrapCount, r.groups, r.removals]);
   if (key === redrawShown) return;
   redrawShown = key;
 
@@ -884,6 +924,7 @@ function renderRedraw(r) {
   const chips = el('div', 'summary-chips');
   chips.append(statChip(r.redrawCount, 'Redraw'), statChip(total, 'Sketches'), statChip(r.scrapCount, 'Scrap'), statChip(newCount, 'New', newCount > 0));
   body.append(chips);
+  if (r.removals) body.append(removalsGroup(r.removals));
 
   for (const g of r.groups) {
     const title = RARITY_NAME[g.rarity];

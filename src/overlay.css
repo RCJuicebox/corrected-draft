@@ -356,6 +356,7 @@ button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); 
 .stat-chip.hot .n { color: var(--accent-strong); }
 
 .rar-dot { width: 9px; height: 9px; border-radius: 3px; flex: none; background: var(--text-3); }
+.rar-dot.r-scrap { background: #78716c; }
 .rar-dot.r-rough { background: #d6d3d1; }
 .rar-dot.r-framed { background: #60a5fa; }
 .rar-dot.r-opus { background: #c084fc; }
@@ -370,6 +371,8 @@ button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); 
 .sketch-row.new { background: var(--accent-bg); border-radius: var(--r-sm); border-top-color: transparent; }
 .sketch-row.new + .sketch-row { border-top-color: transparent; }
 .sketch-row.none { color: var(--text-3); }
+.sketch-row .sk-sub.removes b { font-weight: 600; color: var(--text); }
+.sketch-row .sk-sub.removes b.hit { color: var(--warn); }
 
 /* ---------- Brush effects (matrix) ---------- */
 
