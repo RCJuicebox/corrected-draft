@@ -115,7 +115,10 @@ function fmtLog(l) {
   return `${Math.pow(10, l - e).toFixed(2)}e${e}`;
 }
 const fmt = (v) => fmtLog(lg(v));
-const fmtSecs = (s) => (s < 90 ? `${Math.max(1, Math.round(s))}s` : s < 5400 ? `${Math.round(s / 60)} min` : `${(s / 3600).toFixed(1)} h`);
+// Over two days in days, and past a year just "over a year" (a rate that far out isn't a plan).
+const fmtSecs = (s) => (s < 90 ? `${Math.max(1, Math.round(s))}s` : s < 5400 ? `${Math.round(s / 60)} min` : s < 172800 ? `${(s / 3600).toFixed(1)} h` : s < 31536000 ? `${Math.round(s / 86400)} days` : 'over a year');
+// A wait past 30 days at the current rate: it won't happen in this Redraw.
+const OUT_OF_REACH_MIN = 60 * 24 * 30;
 const pretty = (id) => String(id).replace(/[-_]/g, ' ').replace(/^\w/, (c) => c.toUpperCase());
 const camelWords = (k) => k.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^\w/, (c) => c.toUpperCase());
 
@@ -630,6 +633,7 @@ function etaText(ctx, cur, targetLog) {
   const eta = etaMinutes(ctx, cur, targetLog);
   if (eta === null) return 'Generators count toward milestones too.';
   if (eta === Infinity) return `${cur} is not growing right now.`;
+  if (eta > OUT_OF_REACH_MIN) return `At the current rate (generators included) it is out of reach in this Redraw.`;
   return `At the current rate (generators included) that takes about ${fmtSecs(eta * 60)}.`;
 }
 
@@ -852,7 +856,7 @@ function milestones(ctx) {
     items.push({
       kind: ready ? 'do' : (ctx.gap && c.currency === ctx.gap.currency ? 'focus' : 'meter'),
       text: `${c.currency}  M${c.milestone} → M${c.milestone + 1}${permanent(c.currency) ? ' (permanent)' : ''}`,
-      sub: `${fmtLog(c.earnedLog)} / ${fmtLog(next)} earned this Redraw · ${gain}${ready ? ' · ready to claim' : eta === Infinity ? ' · not growing now' : eta ? ` · ~${fmtSecs(eta * 60)} at the current rate` : ''}${next >= 6 ? ' (bar on a log scale)' : ''}`,
+      sub: `${fmtLog(c.earnedLog)} / ${fmtLog(next)} earned this Redraw · ${gain}${ready ? ' · ready to claim' : eta === Infinity ? ' · not growing now' : eta > OUT_OF_REACH_MIN ? ' · out of reach this Redraw at the current rate' : eta ? ` · ~${fmtSecs(eta * 60)} at the current rate` : ''}${next >= 6 ? ' (bar on a log scale)' : ''}`,
       bar: frac,
     });
   }
@@ -3313,7 +3317,7 @@ function beatEveryRun(ctx) {
     stalled.push({ c, next, eta, fix });
   }
   if (stalled.length) {
-    const one = (x) => `${x.c.currency} M${x.c.milestone} → M${x.c.milestone + 1} (${x.c.milestone === 0 ? 'switches its link on' : `×${fmtLog(milestoneStepLog(x.c.milestone + 1))} QE`}) at ${fmtLog(x.c.earnedLog)} of ${fmtLog(x.next)}, ${x.eta === Infinity || x.eta === null || x.eta > 60 * 24 * 30 ? 'with nothing adding to it' : `~${fmtSecs(x.eta * 60)} without battles`}${x.fix.length ? `; from your next Redraw ${x.fix.map((id) => sketchName(ctx, id)).join(' and ')} ${x.fix.length > 1 ? 'pay' : 'pays'} past it` : `; no Rough or Frame you can guarantee pays enough for it, so it comes from what else spawns`}`;
+    const one = (x) => `${x.c.currency} M${x.c.milestone} → M${x.c.milestone + 1} (${x.c.milestone === 0 ? 'switches its link on' : `×${fmtLog(milestoneStepLog(x.c.milestone + 1))} QE`}) at ${fmtLog(x.c.earnedLog)} of ${fmtLog(x.next)}, ${x.eta === Infinity || x.eta === null ? 'with nothing adding to it' : x.eta > OUT_OF_REACH_MIN ? 'out of reach in this run' : `~${fmtSecs(x.eta * 60)} without battles`}${x.fix.length ? `; from your next Redraw ${x.fix.map((id) => sketchName(ctx, id)).join(' and ')} ${x.fix.length > 1 ? 'pay' : 'pays'} past it` : `; no Rough or Frame you can guarantee pays enough for it, so it comes from what else spawns`}`;
     items.push({ kind: 'warn', text: `Nothing left in this run pays ${stalled.map((x) => x.c.currency).join(' or ')}`,
       sub: `Every sketch here that pays ${stalled.length > 1 ? 'them' : 'it'} is maxed or out of reach: ${stalled.map(one).join('. ')}. A Redraw with the guarantees above starts them over from a run that pays them; waiting only helps if the time shown is short.` });
   }
