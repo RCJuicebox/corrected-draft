@@ -2826,17 +2826,23 @@ function artistValues(ctx, rows, eff) {
   const wanted = (r) => r.chance >= BEATABLE && r.gains.length && (r.rarity === 'rough' || r.rarity === 'framed' || ((r.rarity === 'scrap' || here.has(r.id)) && (ctx.guaranteedNow.has(r.id) || here.has(r.id))));
   let v = valueMemo.key === key ? valueMemo.value : null;
   const opts = { budgetMs: 1e9, maxRuns: 400, raw: true };
+  // Decay-immune stats (attack speed, dodge, crit chance…) decay at rate 1 per win instead of your
+  // Reward Decay, and skip the universe's stat-reward multiplier (`isDecayImmune` in the game).
+  const T = new Map((ctx.data.statTable || []).map((r) => [r.key, r]));
+  const effImmune = decaySum(ctx.maxVictories || 190, 1);
+  const effOf = (k) => ((T.get(k) || {}).decayImmune ? effImmune : eff);
   if (!v) {
-    const T = new Map((ctx.data.statTable || []).map((r) => [r.key, r]));
     const battle = ctx.state.battleStats || {};
     const pool = {};
-    for (const r of rows) if (wanted(r)) for (const g of r.gains) pool[g.stat] = (pool[g.stat] || 0) + g.amount * eff;
+    for (const r of rows) if (wanted(r)) for (const g of r.gains) pool[g.stat] = (pool[g.stat] || 0) + g.amount * effOf(g.stat);
     const P0 = { ...PP, attack: (PP.attack || 0) * retry.atk, maxHp: (PP.maxHp || 0) * retry.hp };
     const scale = {};
     for (const k of Object.keys(pool)) {
       const base = num((T.get(k) || {}).base);
-      const late = base + Math.max(Math.abs(num(battle[k])), Math.abs(pool[k]) * 0.5); // battle value late in a run
-      scale[k] = late || 1;
+      // Base plus the battle value late in a run. Attack speed rewards are negative (faster), so
+      // its late value is base minus them: 3000 − 484 now, not 3000 + 484.
+      const late = pool[k] < 0 ? base + Math.min(num(battle[k]), pool[k] * 0.5) : base + Math.max(Math.abs(num(battle[k])), Math.abs(pool[k]) * 0.5);
+      scale[k] = late > 0 ? late : 1;
       if (k === 'attack' || k === 'maxHp' || k === 'attackSpeed' || pool[k] < 0) continue;
       const pNow = num(ctx.P[k]);
       const mult = base + num(battle[k]) > 0 && pNow > 0 ? pNow / (base + num(battle[k])) : 1;
@@ -2856,7 +2862,7 @@ function artistValues(ctx, rows, eff) {
     if (Date.now() > ctx.measureUntil) break;
     const P = { ...v.P0 };
     for (const g of r.gains) {
-      const add = g.amount * eff;
+      const add = g.amount * effOf(g.stat);
       const sc = v.scale[g.stat] || Math.max(1, Math.abs(add));
       P[g.stat] = P[g.stat] ? P[g.stat] * (1 + add / sc) : add;
     }
