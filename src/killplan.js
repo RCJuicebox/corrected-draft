@@ -59,18 +59,26 @@ function killPlan(state, data, inputs) {
   const battle = state.battleStats || {};
   const gloss = Math.max(1, num(state.glossaryMultiplier));
   const valueMemo = new Map();
+  // With `inputs.values` (strategy's Artist simulation), worth is in win-rate points at the
+  // Artist fight target: what a full run of the sketch's rewards adds. Shares of current battle
+  // stats overrate anything you have little of early in a run (2,500 Armor next to 190).
+  const sim = inputs.values || null;
   const value = (id) => {
     if (valueMemo.has(id)) return valueMemo.get(id);
     const s = info.get(id);
     let v = 0;
     const why = [];
-    for (const r of s.statRewards || []) {
+    if (sim) {
+      v += sim.pts[id] || 0;
+      if (!glossary.has(id) && GLOSSARY_VALUE[s.rarity]) { v += 2 * (GLOSSARY_VALUE[s.rarity] / gloss) * sim.perAtkHp; why.push('new'); }
+    }
+    for (const r of sim ? [] : s.statRewards || []) {
       const w = WEIGHT[r.stat];
       if (!w || !(r.amount > 0)) continue;
       const share = r.amount * eff / Math.max(num(battle[r.stat]), FLOOR[r.stat]);
       v += w * share;
     }
-    if (!glossary.has(id) && GLOSSARY_VALUE[s.rarity]) {
+    if (!sim && !glossary.has(id) && GLOSSARY_VALUE[s.rarity]) {
       v += 2 * (GLOSSARY_VALUE[s.rarity] / gloss) * (WEIGHT.attack + WEIGHT.maxHp);
       why.push('new');
     }
@@ -183,7 +191,7 @@ function killPlan(state, data, inputs) {
   return {
     steps, holds, later: later.map((l) => ({ ...l, atRisk: rarityThreat(l, steps) })), junkCount: junk.length,
     changes, maxPriority, tool: tool ? { cur: tool.cur, brush: tool.brush } : null, softcap: inputs.softcap || null,
-    unbeaten: unbeaten.length,
+    unbeaten: unbeaten.length, measuring: sim ? sim.left : 0, scored: sim ? 'artist' : 'stats',
   };
 }
 

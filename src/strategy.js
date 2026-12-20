@@ -2821,7 +2821,9 @@ function artistValues(ctx, rows, eff) {
   const retry = retryTarget(ctx, sk, u, PP);
   if (!retry) return null;
   const key = [u.id, Math.round(lg(PP.attack) * 5), Math.round(lg(PP.maxHp) * 5), retry.atk, retry.hp].join('|');
-  const wanted = (r) => r.chance >= BEATABLE && r.gains.length && (r.rarity === 'rough' || r.rarity === 'framed' || (r.rarity === 'scrap' && ctx.guaranteedNow.has(r.id)));
+  // Roughs and Frames (guarantee picks), and whatever is in this run's list (the kill plan).
+  const here = new Set(ctx.state.availableSketches || []);
+  const wanted = (r) => r.chance >= BEATABLE && r.gains.length && (r.rarity === 'rough' || r.rarity === 'framed' || ((r.rarity === 'scrap' || here.has(r.id)) && (ctx.guaranteedNow.has(r.id) || here.has(r.id))));
   let v = valueMemo.key === key ? valueMemo.value : null;
   const opts = { budgetMs: 1e9, maxRuns: 400, raw: true };
   if (!v) {
@@ -2846,7 +2848,7 @@ function artistValues(ctx, rows, eff) {
     v = { key, P0, sk, scale, retry, base, perAtkHp: Math.max(0, (both - base) / 0.1), pts: {}, left: 0 };
     valueMemo = { key, value: v };
   }
-  const order = (r) => (ctx.guaranteedNow.has(r.id) ? 0 : r.isNew ? 2 : 1);
+  const order = (r) => (here.has(r.id) ? 0 : ctx.guaranteedNow.has(r.id) ? 1 : r.isNew ? 3 : 2);
   const todo = rows.filter((r) => wanted(r) && !(r.id in v.pts)).sort((x, y) => order(x) - order(y));
   if (ctx.measureUntil === undefined) ctx.measureUntil = Date.now() + MEASURE_MS;
   let done = 0;
@@ -3176,11 +3178,21 @@ function killPlanInputs(state, data, history = []) {
     }
     tool = { cur: t.cur, gapLog, pay, brush: bb && bb.value > onNow ? bb.value : null };
   }
+  // The same worth the Beat tab uses: what each sketch's run of rewards does to your Artist odds,
+  // plus a new Glossary entry; the kill plan falls back to its own stat shares without it.
+  let values = null;
+  try {
+    const bc = beatCandidates(ctx);
+    if (bc.weights) {
+      values = { pts: {}, perAtkHp: bc.weights.perAtkHp, left: bc.weights.left };
+      for (const r of bc.rows) if (r.measured) values.pts[r.id] = Math.max(0, r.winPts);
+    }
+  } catch { /* kill plan uses its own values */ }
   let softcap = null;
   try { softcap = activeSoftcapTarget(ctx); } catch { /* shown without it */ }
   const cfg = state.autoRedrawConfig || {};
   if (softcap) softcap.autoRedraw = (ctx.mv.firstClearPerkIds || []).includes('auto-redraw') ? { on: Boolean(cfg.enabled && cfg.softcapEnabled), tier: Number(cfg.softcapTier) || null } : null;
-  return { chances, tool, softcap: softcapText(ctx, softcap, tool) };
+  return { chances, tool, values, softcap: softcapText(ctx, softcap, tool) };
 }
 
 // The kill plan's "Redraw at" line, as text.

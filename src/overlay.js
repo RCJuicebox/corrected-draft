@@ -924,7 +924,10 @@ function killPlanGroup(kp, id = 'redraw:killplan', withSoftcap = true) {
   if (kp.changes.length) pills.push(pill(`${kp.changes.length} priority changes`, 'warn'));
   const details = group(id, 'Kill plan', { open: true, pills });
   const list = el('div', 'items');
-  list.append(el('div', 'meta-line', 'Kills what gives ATK, HP or Armor (or is new to your Glossary, or pays for the Artist tool), '
+  const worth = kp.scored === 'artist'
+    ? `Kills what raises your chance against the Artist most (each sketch's full run of rewards, simulated; new Glossary entries count too)${kp.measuring ? `, still measuring ${kp.measuring} sketches` : ''}, `
+    : 'Kills what gives ATK, HP or Armor (or is new to your Glossary, or pays for the Artist tool), ';
+  list.append(el('div', 'meta-line', worth
     + 'in an order whose removals land on junk. Junk stays unbeaten on purpose: every unbeaten sketch is somewhere a removal can land. '
     + 'Junk is only killed when that shows more of the list. Redone after every save; only what you can win 90%+ now is planned.'));
   if (kp.softcap && withSoftcap) {
