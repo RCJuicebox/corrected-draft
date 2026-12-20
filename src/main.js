@@ -2,7 +2,7 @@ const { app, BrowserWindow, desktopCapturer, ipcMain, screen } = require('electr
 const fs = require('fs');
 const path = require('path');
 const { loadData } = require('./refs');
-const { analyze, codeAlerts, featAlerts, predictWin, killPlanInputs, lg, getArtistCache, setArtistCache } = require('./strategy');
+const { analyze, codeAlerts, featAlerts, predictWin, killPlanInputs, lg, getArtistCache, setArtistCache, getRunShares, setRunShares } = require('./strategy');
 const { createFightTracker } = require('./fights');
 const { redrawList, firstWinRemovals } = require('./redraw');
 const { killPlan } = require('./killplan');
@@ -201,6 +201,16 @@ const artistCacheFile = () => path.join(app.getPath('userData'), 'artist-scores.
 let artistCacheSaved = null;
 function loadArtistCache() {
   try { setArtistCache(JSON.parse(fs.readFileSync(artistCacheFile(), 'utf8'))); artistCacheSaved = getArtistCache() && getArtistCache().value; } catch { /* none yet */ }
+  try { setRunShares(JSON.parse(fs.readFileSync(runSharesFile(), 'utf8'))); } catch { /* none yet */ }
+}
+// Each currency's earnings in battles and in all, this Redraw and the last (for Concept advice).
+// JSON turns -Infinity into null; strategy reads null as nothing earned.
+const runSharesFile = () => path.join(app.getPath('userData'), 'run-concepts.json');
+let runSharesAt = 0;
+function saveRunShares() {
+  if (Date.now() - runSharesAt < 60000) return;
+  runSharesAt = Date.now();
+  try { fs.writeFileSync(runSharesFile(), JSON.stringify(getRunShares())); } catch { /* next time */ }
 }
 function saveArtistCache() {
   const c = getArtistCache();
@@ -220,6 +230,7 @@ ipcMain.handle('strategy', (_e, opts) => {
     try { const rm = removalsFor(state); killPlan = rm && rm.plan; } catch { /* the Beat tab shows no kill plan this time */ }
     lastStrategy = { ok: true, ...analyze(state, strategyData, Date.now(), pendingHistory, { deaths: deathLog, reset: (opts && opts.reset) || null, fightLog: fightTracker ? fightTracker.entries() : [] }), killPlan, readAt: Date.now(), saveAgeMs };
     saveArtistCache();
+    saveRunShares();
     return lastStrategy;
   } catch (err) {
     // A save caught mid-write: keep showing the last good reading.

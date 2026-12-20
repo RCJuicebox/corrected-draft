@@ -259,6 +259,7 @@ function averageHitEstimate(P, enemy, universe, ta) {
 function analyze(state, data, now = Date.now(), history = [], events = {}) {
   const ctx = buildContext(state, data, now, history);
   ctx.history = history || [];
+  try { noteRunShares(ctx); } catch { /* next time */ }
   ctx.deaths = (events.deaths || []).filter((d) => d.redrawCount === ctx.redrawCount && now - d.t <= DEATH_WINDOW_MS);
   ctx.reset = events.reset || null;
   ctx.fightLog = events.fightLog || [];
@@ -3129,6 +3130,31 @@ function guaranteeable(ctx, id, chosen) {
 // does, so the sketches paying them decide how far a run's milestones get.
 const CONCEPT_PTS = 0.1; // Beat-tab points per power of ten of QE: a ×1000 step is worth 30 pts
 const LINK_ON_LOG = 3;   // Milestone 1 switches a link of the chain on; counted like a step (a guess)
+// What each currency earned outside battles (Concepts, generators) by the end of the last Redraw,
+// as the guess for this one: early in a run every currency is near 0 and any sketch would seem to
+// cross Coffee or Ink milestones the chain reaches on its own. Kept on disk by main.js.
+let runShares = { redraw: null, cur: {}, last: null };
+function noteRunShares(ctx) {
+  const cur = {};
+  for (const c of ctx.chain) cur[c.currency] = { earnedLog: c.earnedLog, battleLog: lg((ctx.state.totalBattleEarnedCurrencies || {})[c.currency]) };
+  if (runShares.redraw !== null && runShares.redraw !== ctx.redrawCount) runShares.last = { redraw: runShares.redraw, cur: runShares.cur };
+  runShares = { redraw: ctx.redrawCount, cur, last: runShares.last };
+}
+function getRunShares() { return runShares; }
+function setRunShares(v) { if (v && typeof v === 'object' && v.cur) runShares = { redraw: v.redraw ?? null, cur: v.cur || {}, last: v.last || null }; }
+// Power of ten earned outside battles in a whole run: last Redraw's (non-battle part of its
+// total). With no record yet, the top of the chain (Acrylic and up) counts as battles only and the
+// rest as reached anyway (what the chain did in the run this was written against).
+function nonBattleLog(ctx, c) {
+  const last = runShares.last && runShares.last.cur[c.currency];
+  if (last) {
+    const { earnedLog: e, battleLog: b } = last;
+    if (e === -Infinity || e === null) return -Infinity;
+    if (b === -Infinity || b === null) return e;
+    return e - b > 0.05 ? e + Math.log10(1 - Math.pow(10, b - e)) : -Infinity;
+  }
+  return c.index >= 6 ? -Infinity : Infinity;
+}
 function conceptList(ctx) {
   const perks = new Set(ctx.mv.firstClearPerkIds || []);
   const c0 = (ctx.universe && ctx.universe.constraints) || {};
@@ -3182,8 +3208,8 @@ function conceptPlanQe(ctx, ids, boosted = new Set()) {
   let qe = 0;
   const per = {};
   for (const c of conceptList(ctx)) {
-    const battle = lg((ctx.state.totalBattleEarnedCurrencies || {})[c.currency]);
-    const other = c.earnedLog > battle && battle > -Infinity ? c.earnedLog + Math.log10(1 - Math.pow(10, battle - c.earnedLog)) : battle === -Infinity ? c.earnedLog : -Infinity;
+    const other = nonBattleLog(ctx, c);
+    if (other === Infinity) { per[c.currency] = { level: 0, qe: 0, total: Infinity }; continue; }
     let pay = -Infinity;
     for (const id of ids) {
       const x = ctx.info.get(id);
@@ -3197,18 +3223,78 @@ function conceptPlanQe(ctx, ids, boosted = new Set()) {
   }
   return { qe, per };
 }
+// What the rest of this run's sketches still pay in a currency (all their remaining wins), but one.
+function conceptOthersLog(ctx, cur, except) {
+  const runWins = ctx.state.sketchRunVictories || {};
+  let t = -Infinity;
+  for (const id of ctx.state.availableSketches || []) {
+    if (id === except || num(runWins[id]) >= ctx.maxVictories) continue;
+    const x = ctx.info.get(id);
+    if (x) t = addLog(t, conceptRunLog(ctx, x, cur, num(runWins[id])));
+  }
+  return t;
+}
+const CONCEPT_PARTIAL = 0.5;   // a share of a milestone's gap counts half: it pays only if the rest arrives
+const CONCEPT_PERMANENT = 2;   // a permanent milestone (Graphite) keeps its QE step for every later run here
+// Milestones that stay through Redraws (Graphite; Wax and Charcoal with their perk): reaching the
+// next one is a QE step for the rest of the universe, not just this run.
+function permanentConceptList(ctx) {
+  const perks = new Set(ctx.mv.firstClearPerkIds || []);
+  const keeps = (cur) => cur === 'Graphite' || ((cur === 'Wax' || cur === 'Charcoal') && perks.has('preserve-wax-charcoal-milestones'));
+  return ctx.chain.filter((c) => c.index < ctx.cut && keeps(c.currency) && effectWorksIn(ctx.universe, `concept:${c.currency}`));
+}
+// A scaling generator pays 0.01%/s of this Redraw's battle earnings, so a win's pay keeps paying
+// for the rest of the run: the factor on top of the pay itself, over as long again as the run has
+// gone (a guess at the time left, at least 30 minutes). 0 without the generator.
+function conceptGenNow(ctx, cur) {
+  if (!ctx.state[SCALING_GENERATOR[cur]]) return 0;
+  const mins = Math.max(30, num(ctx.state.activeTime) / 60);
+  return 1e-4 * (Number(ctx.fund.generatorMultiplier) || 1) * (Number(ctx.fund[`${curKey(cur)}GeneratorMultiplier`]) || 1) * ctx.ta * 60 * mins;
+}
+const conceptStepLog = (level) => (level === 1 ? LINK_ON_LOG : milestoneStepLog(level));
 // This run: what a sketch's remaining wins add to the milestones, in Beat-tab points, and which.
+// Only past what the run gets anyway: what it has (or what last Redraw earned outside battles).
+// A sketch that closes only part of the gap to the next milestone gets that share of it, at half,
+// so the plan keeps it away from removals. Pay to a currency with a scaling generator counts what
+// the generator then adds for the rest of the run (Cat-Ear Girl doubling the Graphite generator).
 function conceptNow(ctx, id) {
   const x = ctx.info.get(id);
   if (!x) return { pts: 0, what: [] };
   const from = num((ctx.state.sketchRunVictories || {})[id]);
+  const battle = ctx.state.totalBattleEarnedCurrencies || {};
   let pts = 0;
   const what = [];
-  for (const c of conceptList(ctx)) {
-    const l = conceptRunLog(ctx, x, c.currency, from);
+  const links = [...conceptList(ctx).map((c) => ({ c, perm: false })), ...permanentConceptList(ctx).map((c) => ({ c, perm: true }))];
+  for (const { c, perm } of links) {
+    let l = conceptRunLog(ctx, x, c.currency, from);
     if (l === -Infinity) continue;
-    const before = conceptQe(ctx, c.earnedLog), after = conceptQe(ctx, addLog(c.earnedLog, l));
-    if (after.qe > before.qe) { pts += (after.qe - before.qe) * CONCEPT_PTS; what.push(`${c.currency} M${after.level}`); }
+    const k = conceptGenNow(ctx, c.currency);
+    const genLog = k > 0 ? Math.log10(1 + k) : 0;
+    l += genLog;
+    // What the run has, or gets outside battles, plus what its generator adds from the battle
+    // earnings so far. Not the other sketches here: many can't be beaten (Rex paying all the
+    // Acrylic there is would make every other Acrylic payer look worthless), and each one that
+    // can is its own way to the milestone. A permanent currency's outside-battle share is its
+    // generator, counted here.
+    let base = Math.max(c.earnedLog, perm ? -Infinity : nonBattleLog(ctx, c));
+    if (k > 0 && lg(battle[c.currency]) > -Infinity) base = addLog(base, lg(battle[c.currency]) + Math.log10(k));
+    if (base === Infinity) continue;
+    const mult = perm ? CONCEPT_PERMANENT : 1;
+    const before = conceptQe(ctx, base), after = conceptQe(ctx, addLog(base, l));
+    const have = perm ? Math.max(c.milestone, before.level) : before.level; // permanent ones already claimed count as had
+    if (after.level > have) {
+      let step = 0;
+      for (let lv = have + 1; lv <= after.level; lv++) step += conceptStepLog(lv);
+      pts += step * CONCEPT_PTS * mult;
+      what.push(`${c.currency} M${after.level}`);
+      continue;
+    }
+    const next = ctx.thresholds[have];
+    if (next === undefined || base >= next) continue;
+    const share = (Math.pow(10, addLog(base, l) - next) - Math.pow(10, base - next)) / (1 - Math.pow(10, base - next));
+    if (!(share > 0)) continue;
+    pts += share * conceptStepLog(have + 1) * CONCEPT_PTS * CONCEPT_PARTIAL * mult;
+    if (share >= 0.01) what.push(`${c.currency} M${have + 1} (${Math.round(share * 100)}% of the gap)`);
   }
   return { pts, what };
 }
@@ -3312,8 +3398,10 @@ function beatEveryRun(ctx) {
   for (const c of conceptList(ctx)) {
     const next = ctx.thresholds[c.milestone];
     if (next === undefined || c.earnedLog >= next - 1e-9 || (c.earnedLog === -Infinity ? c.milestone > 0 : next - c.earnedLog > 4)) continue;
-    const payers = ctx.fights.filter((f) => f.winRate >= BEATABLE && f.wins < ctx.maxVictories && rewardLog(ctx, ctx.info.get(f.id) || {}, c.currency) > -Infinity);
-    if (payers.length) continue;
+    // Anything in the run that still pays it counts, beatable now or later in the run.
+    const runWins = ctx.state.sketchRunVictories || {};
+    const payers = (ctx.state.availableSketches || []).filter((id) => ctx.info.has(id) && num(runWins[id]) < ctx.maxVictories && rewardLog(ctx, ctx.info.get(id), c.currency) > -Infinity);
+    if (payers.length && addLog(c.earnedLog, conceptOthersLog(ctx, c.currency, null)) >= next - 1e-9) continue;
     // The guarantees fix it only if their run of wins gets past this milestone again.
     const reaches = ctx.conceptPlan && (ctx.conceptPlan.qe.per[c.currency] || {}).level > c.milestone;
     const fix = reaches ? ctx.conceptPlan.ids.filter((id) => conceptRunLog(ctx, ctx.info.get(id), c.currency) > -Infinity) : [];
@@ -3323,8 +3411,8 @@ function beatEveryRun(ctx) {
   }
   if (stalled.length) {
     const one = (x) => `${x.c.currency} M${x.c.milestone} → M${x.c.milestone + 1} (${x.c.milestone === 0 ? 'switches its link on' : `×${fmtLog(milestoneStepLog(x.c.milestone + 1))} QE`}) at ${fmtLog(x.c.earnedLog)} of ${fmtLog(x.next)}, ${x.eta === Infinity || x.eta === null ? 'with nothing adding to it' : x.eta > OUT_OF_REACH_MIN ? 'out of reach in this run' : `~${fmtSecs(x.eta * 60)} without battles`}${x.fix.length ? `; from your next Redraw ${x.fix.map((id) => sketchName(ctx, id)).join(' and ')} ${x.fix.length > 1 ? 'pay' : 'pays'} past it` : `; no Rough or Frame you can guarantee pays enough for it, so it comes from what else spawns`}`;
-    items.push({ kind: 'warn', text: `Nothing left in this run pays ${stalled.map((x) => x.c.currency).join(' or ')}`,
-      sub: `Every sketch here that pays ${stalled.length > 1 ? 'them' : 'it'} is maxed or out of reach: ${stalled.map(one).join('. ')}. A Redraw with the guarantees above starts them over from a run that pays them; waiting only helps if the time shown is short.` });
+    items.push({ kind: 'warn', text: `This run can't pay enough ${stalled.map((x) => x.c.currency).join(' or ')}`,
+      sub: `Even every remaining win on the sketches here that pay ${stalled.length > 1 ? 'them' : 'it'} falls short: ${stalled.map(one).join('. ')}. A Redraw with the guarantees above starts them over from a run that pays them; waiting only helps if the time shown is short.` });
   }
   // Worth guaranteeing but not allowed yet.
   const para = blocked.filter((r) => PARAGON_CHAIN.includes(r.id));
@@ -3578,4 +3666,4 @@ function softcapText(ctx, sc, tool) {
       + `Past it, a fresh run grows lifetime QE faster, because each tier halves QE gain. It is a floor: if your rate is still climbing it moves up. AFK or overnight, leave the run going.${skill}${ar}${hold}` };
 }
 
-module.exports = { getArtistCache, setArtistCache, analyze, codeAlerts, featAlerts, estimateFight, averageHitEstimate, winChances, predictWin, killPlanInputs, softcapTier, fmtLog, lg };
+module.exports = { getArtistCache, setArtistCache, getRunShares, setRunShares, analyze, codeAlerts, featAlerts, estimateFight, averageHitEstimate, winChances, predictWin, killPlanInputs, softcapTier, fmtLog, lg };
