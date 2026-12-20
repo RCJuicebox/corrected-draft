@@ -1704,8 +1704,13 @@ function qePlan(ctx) {
     if (p) return { text: `Preset ${p.slot} “${p.name}”${hotkey(p.slot)}`, how: `${brushes}; not saved in the game yet: set it up as on the Presets tab` };
     return { text: brushes, how: 'no preset holds this; equip by hand' };
   };
+  // Named by what the brushes do ("Coffee Concept", "Wax Concept + Ink Concept", "QE"); the
+  // preset that holds them goes in the detail line.
+  const fxName = (k) => (k === 'qe' ? 'QE' : k.startsWith('concept:') ? `${k.slice(8)} Concept` : k.startsWith('reward:') ? `${k.slice(7)} rewards` : k);
+  const fxLabel = (fx) => Object.keys(fx || {}).filter((k) => Number(fx[k]) > 1).map(fxName).join(' + ');
+  const named = (seg) => fxLabel(seg.effects) || label(seg.ids, seg.names).text;
   const relevantText = (fx) => Object.entries(fx).map(([k, v]) => effectText(k, Number(Number(v).toPrecision(4)))).join(' + ') || 'no QE effect';
-  const segText = (seg) => { const l = label(seg.ids, seg.names); return { text: l.text, sub: `${l.how ? `${l.how} · ` : ''}${relevantText(seg.effects)}` }; };
+  const segText = (seg) => { const n = fxLabel(seg.effects); const l = n ? null : label(seg.ids, seg.names); return { text: n || l.text, sub: `${n ? seg.names.join(' + ') : l.how} · ${relevantText(seg.effects)}`.replace(/^ · /, '') }; };
   const nowSet = new Set(col.equipped || []);
   const first = plan.segments[0];
   const wearing = first.ids.length === nowSet.size && first.ids.every((id) => nowSet.has(id));
@@ -1718,9 +1723,9 @@ function qePlan(ctx) {
     items.push({ kind: 'skip', text: 'Brushes can’t be changed in this universe.', sub: horizonText });
   } else {
     const f = segText(first);
-    const isPreset = f.text.startsWith('Preset ');
+    const many = first.ids.length > 1 ? 'brushes' : 'brush';
     items.push({ kind: wearing ? 'ok' : 'do',
-      text: wearing ? `Right ${isPreset ? 'preset' : 'brush'} now: ${f.text}, ${until}` : `${isPreset ? 'Load' : 'Wear'} ${f.text} now, ${until}`,
+      text: wearing ? `Right ${many} now: ${f.text}, ${until}` : `Wear your ${f.text} ${many} now, ${until}`,
       sub: `${f.sub}.${ctx.reset && ctx.reset.mode === 'now' && !h.tier ? '' : ` ${horizonText}`}` });
   }
   // The swap schedule.
@@ -1736,16 +1741,16 @@ function qePlan(ctx) {
   const planGain = gainLog(plan.planEndLog);
   const cmp = [];
   const vsNow = plan.planRawLog - plan.current.rawLog;
-  cmp.push(`${ratioText(vsNow)} vs keeping ${label(plan.current.ids, plan.current.names).text.replace(/ \(Shift\+\d\)$/, '')} on (+${fmtLog(gainLog(plan.current.endLog))})`);
-  if (plan.segments.length > 1) cmp.push(`${ratioText(plan.planRawLog - plan.bestConstant.rawLog)} vs the best single choice, ${label(plan.bestConstant.ids, plan.bestConstant.names).text.replace(/ \(Shift\+\d\)$/, '')}, all the way (+${fmtLog(gainLog(plan.bestConstant.endLog))})`);
+  cmp.push(`${ratioText(vsNow)} vs keeping ${named(plan.current)} on (+${fmtLog(gainLog(plan.current.endLog))})`);
+  if (plan.segments.length > 1) cmp.push(`${ratioText(plan.planRawLog - plan.bestConstant.rawLog)} vs the best single choice, ${named(plan.bestConstant)}, all the way (+${fmtLog(gainLog(plan.bestConstant.endLog))})`);
   const claim = plan.milestones.filter((e) => e.atMin === 0).map((e) => `${e.currency} M${e.level}`);
   const later = plan.milestones.filter((e) => e.atMin > 0).map((e) => `${e.currency} M${e.level} at ~${clockAt(ctx.now, e.atMin)}`);
   const ms = [...(claim.length ? [`claiming ${claim.join(', ')} now (they're ready)`] : []), ...later.map((t) => `reaching ${t}`)];
   const assumes = `${ms.length ? ` Assumes ${ms.join(' and ')}${later.length ? ' (at your current earning rate)' : ''}.` : ''} Worked out with the game’s own Concept and softcap math from your save; QE from other sources and Temporal Skips are not included.`;
   if (h.tier) {
     const tierOf = (l) => softcapTier(l, ctx.softcapBaseLog);
-    const alt = [`keeping ${label(plan.current.ids, plan.current.names).text.replace(/ \(Shift\+\d\)$/, '')} on gets to softcap ${tierOf(plan.current.endLog)}`];
-    if (plan.segments.length > 1) alt.push(`the best single choice, ${label(plan.bestConstant.ids, plan.bestConstant.names).text.replace(/ \(Shift\+\d\)$/, '')}, gets to softcap ${tierOf(plan.bestConstant.endLog)}`);
+    const alt = [`keeping ${named(plan.current)} on gets to softcap ${tierOf(plan.current.endLog)}`];
+    if (plan.segments.length > 1) alt.push(`the best single choice, ${named(plan.bestConstant)}, gets to softcap ${tierOf(plan.bestConstant.endLog)}`);
     items.push({ kind: 'meter', text: `Softcap ${h.tier} in ${fmtSecs(minutes * 60)}, at about ${clockAt(ctx.now, minutes)}`,
       sub: `Pending QE ${fmtLog(ctx.pendingLog)} now (${h.nowTier ? `softcap ${h.nowTier}` : 'below the softcap'}); softcap ${h.tier} starts at ${fmtLog(tierStartLog(ctx.softcapBaseLog, h.tier))}. In the same time, ${alt.join(', and ')}.${assumes}`,
       bar: Math.max(0, Math.min(1, h.nowTier / h.tier)) });

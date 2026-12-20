@@ -376,7 +376,7 @@ function planBrushes({ state, currencies, universe, brushes, hands = 1, equipped
     planEndLog: endLog(value),
     planRawLog: rawLog(value),
     bestConstant: { ids: combos[bestConst.c].ids, names: combos[bestConst.c].names, effects: combos[bestConst.c].effects, endLog: endLog(bestConst.v), rawLog: rawLog(bestConst.v) },
-    current: { ids: nowCombo.ids, names: nowCombo.names, endLog: endLog(nowV), rawLog: rawLog(nowV) },
+    current: { ids: nowCombo.ids, names: nowCombo.names, effects: nowCombo.effects, endLog: endLog(nowV), rawLog: rawLog(nowV) },
     capped: Number.isFinite(rates.capSec) && rates.capSec < minutes * 60,
     brushesLocked: rates.brushesLocked,
     milestones: sys.events,
