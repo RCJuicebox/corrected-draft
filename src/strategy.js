@@ -173,11 +173,28 @@ function timeToKill(hp, dps, interval, ramp) {
 // odds are a guess and the overlay says so.
 function estimateFight(P, enemy, universe, ta) {
   const vulnerable = Array.isArray((enemy.stats || {}).vulnerability);
-  const r = simulate(P, enemy, universe, ta);
+  const r = simulate(P, enemy.erasedDiv ? erasedView(enemy) : enemy, universe, ta, { erased: !!enemy.erasedDiv });
   let verdict = r.winRate >= 0.9 ? 'win' : r.winRate >= 0.35 ? 'close' : 'lose';
   if (verdict === 'win' && r.ttk > 180) verdict = 'slow';
   return { verdict, ttk: r.ttk, ttd: r.ttd, winRate: r.winRate, timeouts: r.timeouts, vulnerable, unknown: r.unknown || [],
     winBy: r.winBy || [], winMedian: r.winMedian };
+}
+
+// Precise Eraser (`usePreciseEraser` in the game): an erased sketch fights at max HP ÷ (2 ×
+// eraser multiplier) all run, and a Varnish revive comes back at half. The multiplier is
+// 1 + 4·(1 − e^(−x/4)) of the multiverse's preciseEraserMultiplier (`hn`). Uses a run:
+// 1 + Eraser use skills; the erased list resets at every Redraw.
+function eraserDiv(state) {
+  const x = Math.max(0, Number((((state.multiverse || {}).resolvedEffects) || {}).preciseEraserMultiplier) || 0);
+  return 2 * (1 + 4 * (1 - Math.exp(-x / 4)));
+}
+function erasedView(s) {
+  return { ...s, id: `${s.id}:erased`, erasedDiv: undefined, stats: { ...s.stats, maxHp: num((s.stats || {}).maxHp) / s.erasedDiv } };
+}
+// A sketch as you will fight it this run: erased if you erased it.
+function asFought(state, s) {
+  const erased = Array.isArray(state.erasedSketchIds) ? state.erasedSketchIds : [];
+  return s && erased.includes(s.id) ? { ...s, erasedDiv: eraserDiv(state) } : s;
 }
 
 // Your stats for the simulator, with the stack-cap bonuses (`ia` in the game) attached.
@@ -524,13 +541,13 @@ function buildContext(state, data, now, history) {
       const s = info.get(id);
       // Only currencies this universe actually pays.
       const rewards = (s.rewards || []).filter((r) => effectWorksIn(universe, `reward:${r.currency}`));
-      return { id, name: s.name, rarity: s.rarity, wins: victories[id] || 0, rewards, ...estimateFight(P, s, universe, ta) };
+      return { id, name: s.name, rarity: s.rarity, wins: victories[id] || 0, rewards, erased: !!asFought(state, s).erasedDiv, ...estimateFight(P, asFought(state, s), universe, ta) };
     });
 
   // For fights you can't win: the win rate with double ATK and HP, to tell "needs more stats"
   // from "needs a specific counter".
   const P2 = { ...P, attack: (P.attack || 0) * 2, maxHp: (P.maxHp || 0) * 2 };
-  for (const f of fights) if (f.verdict === 'lose') f.boosted = estimateFight(P2, info.get(f.id), universe, ta).winRate;
+  for (const f of fights) if (f.verdict === 'lose') f.boosted = estimateFight(P2, asFought(state, info.get(f.id)), universe, ta).winRate;
   const quintessenceLog = lg(state.quintessence);
   const pendingLog = lg(state.pendingQuintessence);
   const lifetimeLog = lg(state.totalQuintessenceGained);
@@ -2451,18 +2468,33 @@ function meditationPicks(ctx, rarity) {
 // Which sketch in this run to meditate on before Artist tries: the one most likely to land the
 // stats that raise your odds at the fight target. Memoized with the retry target.
 let medMemo = { key: null, value: null };
+// What a gold result on each stat is worth at the fight target, kept per target: every
+// meditatable stat any sketch here has, 1,500 fights each, a little per reading.
+let medGain = { key: null, base: 0, gain: {} };
 function meditationPick(ctx, sk, u, retry) {
   if (!ctx.state.preBattleMeditationUnlocked || !retry) return null;
-  const key = [retryMemo.key, (ctx.state.availableSketches || []).length].join('|');
-  if (medMemo.key === key) return medMemo.value;
   const gold = 1 + (15 + num(ctx.fund.meditationGoldZoneBonus)) / 100;
   const P0 = { ...ctx.P, attack: (ctx.P.attack || 0) * retry.atk, maxHp: (ctx.P.maxHp || 0) * retry.hp };
-  const opts = { budgetMs: 250, maxRuns: 600, raw: true };
-  const base = longShot(P0, sk, u, ctx.ta, opts).winRate;
-  const sketches = (ctx.state.availableSketches || []).map((id) => ctx.info.get(id)).filter(Boolean);
+  const opts = { budgetMs: 1e9, maxRuns: 1500, raw: true };
+  const gkey = [u.id, retry.atk, retry.hp, Math.round(lg(ctx.P.attack) * 20), Math.round(lg(ctx.P.maxHp) * 20), gold].join('|');
+  if (medGain.key !== gkey) medGain = { key: gkey, base: longShot(P0, sk, u, ctx.ta, opts).winRate, gain: {} };
+  const base = medGain.base;
+  // Only sketches you can still open Meditation on: in this run's list, not hidden, not maxed.
+  const won = ctx.state.sketchVictories || {};
+  const sketches = (ctx.state.availableSketches || [])
+    .filter((id) => !ctx.hidden.has(id) && (won[id] || 0) < ctx.maxVictories)
+    .map((id) => ctx.info.get(id)).filter(Boolean);
   const stats = [...new Set(sketches.flatMap((x) => Object.keys(x.stats || {})))].filter((k) => meditatable(ctx, k) && (ctx.P[k] || 0) > 0);
-  const gain = {};
-  for (const k of stats.slice(0, 10)) gain[k] = Math.max(0, longShot({ ...P0, [k]: P0[k] * gold }, sk, u, ctx.ta, opts).winRate - base);
+  const t0 = Date.now();
+  for (const k of stats) {
+    if (k in medGain.gain) continue;
+    if (Date.now() - t0 > 600) break;
+    medGain.gain[k] = Math.max(0, longShot({ ...P0, [k]: P0[k] * gold }, sk, u, ctx.ta, opts).winRate - base);
+  }
+  const gain = medGain.gain;
+  const unmeasured = stats.filter((k) => !(k in gain)).length;
+  const key = [gkey, sketches.map((x) => x.id).join(','), Object.keys(gain).length].join('|');
+  if (medMemo.key === key) return medMemo.value;
   let best = null;
   for (const x of sketches) {
     const pool = Object.keys(x.stats || {}).filter((k) => meditatable(ctx, k));
@@ -2472,7 +2504,7 @@ function meditationPick(ctx, sk, u, retry) {
     if (!best || ev > best.ev) best = { id: x.id, name: x.name, pool, p, ev };
   }
   const top = Object.entries(gain).sort((a, b) => b[1] - a[1]).filter(([, g]) => g > 0.002);
-  const value = best && best.ev > 0.002 ? { ...best, base, gain, top, gold } : (top.length ? { base, gain, top, gold } : null);
+  const value = best && best.ev > 0.002 ? { ...best, base, gain, top, gold, unmeasured } : (top.length ? { base, gain, top, gold, unmeasured } : null);
   medMemo = { key, value };
   return value;
 }
@@ -2492,7 +2524,7 @@ function universeNeeds(ctx) {
     const now = run(ctx.P);
     const out = { stats: artistStats, now, need: now.winRate >= 0.9 ? null : statsNeeded(ctx.P, (P) => run(P).winRate),
       retry: now.winRate >= 0.9 ? null : retryTarget(ctx, sk, u) };
-    out.meditate = meditationPick(ctx, sk, u, out.retry);
+    out.sk = sk;
     return out;
   })() : null;
   // Sketches still paying the tool currency, with what one victory pays and what beating them takes.
@@ -2644,12 +2676,12 @@ function universePlan(ctx) {
       items.push({ kind: 'locked', text: `${step++}. The Artist: you win ${pct}% now; ${a.need ? `${multText(a.need)} wins ${Math.round(a.need.winRate * 100)}%` : 'even ATK ×10000 is not enough'}.`,
         sub: `${a.need ? `Time to those stats: ${etaText(a.need)}. ` : ''}${why.length ? `What beats you: ${why.slice(0, 3).join('; ')}.` : `You last ~${fmtSecs(a.now.ttd)}.`}` });
       if (retryItem) items.push(retryItem);
-      const md = a.meditate;
+      const md = a.retry ? meditationPick(ctx, a.sk || { id: `artist:${u.id}`, stats: a.stats }, u, a.retry) : null;
       if (md && md.top.length) {
         const pct = (x) => `${(x * 100).toFixed(1)}%`;
         const statList = md.top.slice(0, 3).map(([k, g]) => `${camelWords(k)} (${pct(md.base)} → ${pct(md.base + g)})`).join(', ');
-        items.push({ kind: 'tip', text: md.name ? `Before your tries: meditate on ${md.name}` : 'Before your tries: meditate for the stats below',
-          sub: `Meditation can't raise ATK or HP; it buffs stats picked at random from the sketch you meditate on, and they last until you meditate again. At the target, a gold result on these helps most: ${statList}.${md.name ? ` ${md.name} has ${md.pool.map(camelWords).join(', ')}${md.p >= 1 ? ', and you get all of them' : `; each has a ${Math.round(md.p * 100)}% chance to be picked`}.` : ' No sketch in this run offers them.'}` });
+        items.push({ kind: 'tip', text: md.name ? `Before your tries: meditate on ${md.name}` : 'Before your tries: meditate for the stats below', measuring: md.unmeasured,
+          sub: `Meditation can't raise ATK or HP; it buffs stats picked at random from the sketch you meditate on, and they last until you meditate again. At the target, a gold result on these helps most: ${statList}${md.unmeasured ? ` (still testing ${md.unmeasured} more stats)` : ''}.${md.name ? ` ${md.name} has ${md.pool.map(camelWords).join(', ')}${md.p >= 1 ? ', and you get all of them' : `; each has a ${Math.round(md.p * 100)}% chance to be picked`}.` : ' No sketch in this run offers them.'}` });
       }
     }
   }
@@ -2823,7 +2855,7 @@ function artistValues(ctx, rows, eff) {
   const key = [u.id, Math.round(lg(PP.attack) * 5), Math.round(lg(PP.maxHp) * 5), retry.atk, retry.hp].join('|');
   // Roughs and Frames (guarantee picks), and whatever is in this run's list (the kill plan).
   const here = new Set(ctx.state.availableSketches || []);
-  const wanted = (r) => r.chance >= BEATABLE && r.gains.length && (r.rarity === 'rough' || r.rarity === 'framed' || ((r.rarity === 'scrap' || here.has(r.id)) && (ctx.guaranteedNow.has(r.id) || here.has(r.id))));
+  const wanted = (r) => (r.chance >= BEATABLE || r.erasedChance >= BEATABLE) && r.gains.length && (r.rarity === 'rough' || r.rarity === 'framed' || ((r.rarity === 'scrap' || here.has(r.id)) && (ctx.guaranteedNow.has(r.id) || here.has(r.id))));
   let v = valueMemo.key === key ? valueMemo.value : null;
   const opts = { budgetMs: 1e9, maxRuns: 400, raw: true };
   // Decay-immune stats (attack speed, dodge, crit chance…) decay at rate 1 per win instead of your
@@ -2836,7 +2868,7 @@ function artistValues(ctx, rows, eff) {
     const pool = {};
     for (const r of rows) if (wanted(r)) for (const g of r.gains) pool[g.stat] = (pool[g.stat] || 0) + g.amount * effOf(g.stat);
     const P0 = { ...PP, attack: (PP.attack || 0) * retry.atk, maxHp: (PP.maxHp || 0) * retry.hp };
-    const scale = {};
+    const scale = {}, mult = {};
     for (const k of Object.keys(pool)) {
       const base = num((T.get(k) || {}).base);
       // Base plus the battle value late in a run. Attack speed rewards are negative (faster), so
@@ -2845,13 +2877,19 @@ function artistValues(ctx, rows, eff) {
       scale[k] = late > 0 ? late : 1;
       if (k === 'attack' || k === 'maxHp' || k === 'attackSpeed' || pool[k] < 0) continue;
       const pNow = num(ctx.P[k]);
-      const mult = base + num(battle[k]) > 0 && pNow > 0 ? pNow / (base + num(battle[k])) : 1;
-      P0[k] = Math.max(num(PP[k]), late * mult);
+      // Your stat over its battle value now: Shop, skills and the universe. Outside ATK and HP it
+      // hardly moves during a run (Dodge ×1.17 early, ×1.18 late), so it converts rewards exactly.
+      mult[k] = base + num(battle[k]) !== 0 && pNow > 0 ? pNow / (base + num(battle[k])) : 1;
+      P0[k] = Math.max(num(PP[k]), late * mult[k]);
+    }
+    if (pool.attackSpeed !== undefined) {
+      const b = num((T.get('attackSpeed') || {}).base) + num(battle.attackSpeed);
+      mult.attackSpeed = b > 0 && num(ctx.P.attackSpeed) > 0 ? num(ctx.P.attackSpeed) / b : 1;
     }
     const base = longShot(P0, sk, u, ctx.ta, opts).winRate;
     // ATK and HP together, for what a Glossary entry is worth (it raises both for good).
     const both = longShot({ ...P0, attack: P0.attack * 1.1, maxHp: P0.maxHp * 1.1 }, sk, u, ctx.ta, opts).winRate;
-    v = { key, P0, sk, scale, retry, base, perAtkHp: Math.max(0, (both - base) / 0.1), pts: {}, left: 0 };
+    v = { key, P0, sk, scale, mult, retry, base, perAtkHp: Math.max(0, (both - base) / 0.1), pts: {}, left: 0 };
     valueMemo = { key, value: v };
   }
   const order = (r) => (here.has(r.id) ? 0 : ctx.guaranteedNow.has(r.id) ? 1 : r.isNew ? 3 : 2);
@@ -2863,8 +2901,15 @@ function artistValues(ctx, rows, eff) {
     const P = { ...v.P0 };
     for (const g of r.gains) {
       const add = g.amount * effOf(g.stat);
-      const sc = v.scale[g.stat] || Math.max(1, Math.abs(add));
-      P[g.stat] = P[g.stat] ? P[g.stat] * (1 + add / sc) : add;
+      if (g.stat === 'attack' || g.stat === 'maxHp') {
+        // ATK and HP: share of the run's battle value, since Glossary and the Shop multiply them
+        // far more late in a run than now.
+        const sc = v.scale[g.stat] || Math.max(1, Math.abs(add));
+        P[g.stat] = P[g.stat] ? P[g.stat] * (1 + add / sc) : add;
+      } else {
+        P[g.stat] = (P[g.stat] || 0) + add * (v.mult[g.stat] || 1);
+        if (g.stat === 'attackSpeed') P[g.stat] = Math.max(100, P[g.stat]);
+      }
     }
     v.pts[r.id] = longShot(P, sk, u, ctx.ta, opts).winRate - v.base;
     done++;
@@ -2914,8 +2959,11 @@ function beatCandidates(ctx) {
     // Odds at your best run's stats: that is the run a plan is for.
     const known = ctx.fights.find((f) => f.id === x.id);
     const chance = Math.max(known ? known.winRate : 0, estimateFight(PP, x, ctx.universe, ctx.ta).winRate);
+    // With the Precise Eraser (half HP all run), for what you can't beat without it.
+    const erasedChance = ctx.state.preciseEraserUnlocked && chance < BEATABLE && x.rarity !== 'opus' && x.rarity !== 'masterpiece'
+      ? estimateFight(PP, { ...x, erasedDiv: eraserDiv(ctx.state) }, ctx.universe, ctx.ta).winRate : null;
     rows.push({ id: x.id, name: x.name, rarity: x.rarity, gains: gains.map((g) => ({ stat: g.stat, amount: g.amount })),
-      isNew, statValue: 0, glossValue: 0, chance, payLog: pay });
+      isNew, statValue: 0, glossValue: 0, chance, erasedChance, payLog: pay });
   }
   // Every stat counts by what it does against the Artist at the fight target; with no fight to
   // measure, ATK, HP and Armor by their share of what a run holds.
@@ -3068,6 +3116,26 @@ function beatEveryRun(ctx) {
         sub: `+${pct}% on their rewards; boost them before their first win. Nothing guaranteed this run is worth a boost.` });
     }
   }
+  // 2b. Precise Eraser: the sketch that half HP makes beatable and is worth the most.
+  if (ctx.state.preciseEraserUnlocked) {
+    const uses = 1 + num(ctx.fund.preciseEraserUses);
+    const div = eraserDiv(ctx.state);
+    const erased = asList(ctx.state.erasedSketchIds);
+    const here = new Set(ctx.state.availableSketches || []);
+    const runWins = ctx.state.sketchRunVictories || {};
+    const opts = rows.filter((r) => r.erasedChance >= BEATABLE && r.value > 0).sort((x, y) => y.value - x.value);
+    const pct = (x) => `${Math.round(x * 100)}%`;
+    const why = (r) => `${r.name}: ${pct(r.chance)} → ${pct(r.erasedChance)} at your best run's stats${r.winPts != null ? `, its run of rewards +${Math.round(r.winPts * 100)} pts against the Artist` : ''}${r.isNew ? ', and a first win puts it in your Glossary so you can guarantee it' : ''}`;
+    const nowPick = opts.find((r) => here.has(r.id) && !erased.includes(r.id) && !(runWins[r.id] >= ctx.maxVictories));
+    const left = uses - erased.length;
+    if (left > 0 && nowPick) {
+      items.push({ kind: 'do', text: `Precise Eraser (${uses} a run): erase ${nowPick.name}`,
+        sub: `It halves its HP for the whole run (÷${div.toFixed(2)}). ${why(nowPick)}.${opts[0] !== nowPick ? ` Best when it spawns: ${opts[0].name}.` : ''} The erased list resets at every Redraw.` });
+    } else if (opts.length) {
+      items.push({ kind: left > 0 ? 'tip' : 'ok', text: left > 0 ? `Precise Eraser: save it for ${opts[0].name}` : `Precise Eraser: used on ${erased.map((id) => sketchName(ctx, id)).join(', ')}`,
+        sub: `Erasing halves a sketch's HP for the whole run (÷${div.toFixed(2)}). Worth it on: ${opts.slice(0, 3).map(why).join('; ')}.${left > 0 ? ' None of them is in this run yet.' : ''}` });
+    }
+  }
   // 3. The Shop, during the run: levels reset at every Redraw.
   const levels = ctx.state.shopLevels || {};
   const held = ctx.state.currencies || {};
@@ -3165,7 +3233,7 @@ function killPlanInputs(state, data, history = []) {
   const ids = (state.availableSketches || []).filter((id) => ctx.info.has(id) && !((wins[id] || 0) > 0));
   const known = new Map(ctx.fights.map((f) => [f.id, f.winRate]));
   const chances = {};
-  for (const id of ids) chances[id] = known.has(id) ? known.get(id) : estimateFight(ctx.P, ctx.info.get(id), ctx.universe, ctx.ta).winRate;
+  for (const id of ids) chances[id] = known.has(id) ? known.get(id) : estimateFight(ctx.P, asFought(state, ctx.info.get(id)), ctx.universe, ctx.ta).winRate;
   let tool = null;
   const t = artistTool(ctx);
   if (t && t.haveLog < t.costLog) {

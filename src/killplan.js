@@ -21,7 +21,8 @@ const GLOSSARY_VALUE = { scrap: 0.01, rough: 0.03, framed: 0.1, opus: 0.33, mast
 const WEIGHT = { attack: 1, maxHp: 0.6, armor: 0.3 }; // what the plan cares about, ATK most
 const FLOOR = { attack: 10, maxHp: 100, armor: 10 }; // stands in for tiny battle stats early in a run
 const READY = 0.9; // win chance treated as a sure kill
-const WORTH = 0.03; // value below this is junk (about +3% ATK equivalent)
+const WORTH_STATS = 0.03; // value below this is junk (about +3% ATK equivalent)
+const WORTH_SIM = 0.05; // in Artist win-rate points: below 5 is within the simulation's noise
 const TOOL_SOURCE = 100; // a sketch whose one win buys the Artist tool
 
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
@@ -63,6 +64,7 @@ function killPlan(state, data, inputs) {
   // Artist fight target: what a full run of the sketch's rewards adds. Shares of current battle
   // stats overrate anything you have little of early in a run (2,500 Armor next to 190).
   const sim = inputs.values || null;
+  const WORTH = sim ? WORTH_SIM : WORTH_STATS;
   const value = (id) => {
     if (valueMemo.has(id)) return valueMemo.get(id);
     const s = info.get(id);
