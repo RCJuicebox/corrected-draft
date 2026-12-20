@@ -922,7 +922,7 @@ const pctOf = (c) => `${Math.round((c || 0) * 100)}%`;
 function killPlanGroup(kp, id = 'redraw:killplan', withSoftcap = true) {
   const pills = [];
   if (kp.steps.length) pills.push(pill(`${kp.steps.length} kills`, 'accent'));
-  if (kp.changes.length) pills.push(pill(`${kp.changes.length} priority changes`, 'warn'));
+  if (kp.changes.length) pills.push(pill(`${kp.changes.length} to set to 1`, 'warn'));
   const details = group(id, 'Kill plan', { open: true, pills });
   const list = el('div', 'items');
   const worth = kp.scored === 'artist'
@@ -941,29 +941,17 @@ function killPlanGroup(kp, id = 'redraw:killplan', withSoftcap = true) {
     list.append(row);
   }
 
-  // The priorities to set, grouped by value.
+  // Priorities: every planned kill at 1, nothing else touched (the plan is redone after each save).
   if (kp.changes.length) {
-    const by = new Map();
-    for (const c of kp.changes) { if (!by.has(c.to)) by.set(c.to, []); by.get(c.to).push(c); }
-    const keys = [...by.keys()].sort((a, b) => (a === 'X') - (b === 'X') || Number(a) - Number(b));
-    for (const k of keys) {
-      const row = el('div', 'sketch-row');
-      const names = by.get(k).map((c) => `${c.name}${c.hidden ? ' (hidden)' : ''}`);
-      const byRarity = (list) => ['framed', 'rough', 'scrap'].map((rar) => [rar, list.filter((c) => c.rarity === rar)]).filter(([, l]) => l.length);
-      const what = k === 'X' ? `Set to X (${names.length}): never auto-fought, kept unbeaten`
-        : Number(k) === kp.maxPriority && by.get(k).length === 1 && kp.later.some((l) => l.toolSource && l.id === by.get(k)[0].id)
-          ? `Set to ${k}: fought last` : `Set to ${k}`;
-      const name = el('span', 'sk-name', what);
-      if (k === 'X') {
-        for (const [rar, l] of byRarity(by.get(k))) name.append(el('span', 'sk-sub', `${RARITY_NAME[rar] || (rar === 'scrap' ? 'Scrap' : rar)}: ${l.map((c) => `${c.name}${c.hidden ? ' (hidden)' : ''}`).join(', ')}`));
-      } else name.append(el('span', 'sk-sub', names.join(', ')));
-      const tags = el('span', 'tags');
-      tags.append(pill(k === 'X' ? 'X' : `Priority ${k}`, k === 'X' ? '' : 'accent'));
-      row.append(name, tags);
-      list.append(row);
-    }
-  } else if (kp.steps.length || kp.unbeaten) {
-    list.append(el('div', 'sketch-row none', 'Your priorities already match the plan'));
+    const row = el('div', 'sketch-row');
+    const name = el('span', 'sk-name', `Set to priority 1 (${kp.changes.length})`);
+    name.append(el('span', 'sk-sub', `${kp.changes.map((c) => `${c.name}${c.hidden ? ' (hidden)' : ''}`).join(', ')}. The planned kills all go to 1; leave the rest as they are.`));
+    const tags = el('span', 'tags');
+    tags.append(pill('Priority 1', 'accent'));
+    row.append(name, tags);
+    list.append(row);
+  } else if (kp.steps.length) {
+    list.append(el('div', 'sketch-row none', 'Every planned kill is at priority 1'));
   }
 
   kp.steps.slice(0, 12).forEach((s, i) => {

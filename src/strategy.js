@@ -2680,8 +2680,9 @@ function universePlan(ctx) {
       if (md && md.top.length) {
         const pct = (x) => `${(x * 100).toFixed(1)}%`;
         const statList = md.top.slice(0, 3).map(([k, g]) => `${camelWords(k)} (${pct(md.base)} → ${pct(md.base + g)})`).join(', ');
-        items.push({ kind: 'tip', text: md.name ? `Before your tries: meditate on ${md.name}` : 'Before your tries: meditate for the stats below', measuring: md.unmeasured,
-          sub: `Meditation can't raise ATK or HP; it buffs stats picked at random from the sketch you meditate on, and they last until you meditate again. At the target, a gold result on these helps most: ${statList}${md.unmeasured ? ` (still testing ${md.unmeasured} more stats)` : ''}.${md.name ? ` ${md.name} has ${md.pool.map(camelWords).join(', ')}${md.p >= 1 ? ', and you get all of them' : `; each has a ${Math.round(md.p * 100)}% chance to be picked`}.` : ' No sketch in this run offers them.'}` });
+        // Shown in "Every run" (a to-do there), not here.
+        ctx.meditationItem = { md, kind: 'tip', text: md.name ? `Meditate on ${md.name}` : 'Meditate for the stats below', measuring: md.unmeasured,
+          sub: `Meditation can't raise ATK or HP; it buffs stats picked at random from the sketch you meditate on, and they last until you meditate again. At the target, a gold result on these helps most: ${statList}${md.unmeasured ? ` (still testing ${md.unmeasured} more stats)` : ''}.${md.name ? ` ${md.name} has ${md.pool.map(camelWords).join(', ')}${md.p >= 1 ? ', and you get all of them' : `; each has a ${Math.round(md.p * 100)}% chance to be picked`}.` : ' No sketch in this run offers them.'}` };
       }
       const sw = statWorth(ctx);
       if (sw && sw.done.length >= 6) {
@@ -3021,8 +3022,9 @@ function beatCandidates(ctx) {
     // Odds at your best run's stats: that is the run a plan is for.
     const known = ctx.fights.find((f) => f.id === x.id);
     const chance = Math.max(known ? known.winRate : 0, estimateFight(PP, x, ctx.universe, ctx.ta).winRate);
-    // With the Precise Eraser (half HP all run), for what you can't beat without it.
-    const erasedChance = ctx.state.preciseEraserUnlocked && chance < BEATABLE && x.rarity !== 'opus' && x.rarity !== 'masterpiece'
+    // With the Precise Eraser (half HP all run), for what you can't beat reliably without it
+    // (the kill plan takes a sketch only at 90%).
+    const erasedChance = ctx.state.preciseEraserUnlocked && chance < 0.9 && x.rarity !== 'opus' && x.rarity !== 'masterpiece'
       ? estimateFight(PP, { ...x, erasedDiv: eraserDiv(ctx.state) }, ctx.universe, ctx.ta).winRate : null;
     rows.push({ id: x.id, name: x.name, rarity: x.rarity, gains: gains.map((g) => ({ stat: g.stat, amount: g.amount })),
       isNew, statValue: 0, glossValue: 0, chance, erasedChance, payLog: pay });
@@ -3188,6 +3190,19 @@ function beatEveryRun(ctx) {
         sub: `+${pct}% on their rewards; boost them before their first win. Nothing guaranteed this run is worth a boost.` });
     }
   }
+  // 2a. Meditation (worked out with the Artist target in "Goal"). Buffs last until you meditate
+  // again, Redraws included, so it is done once the buffs on are from the pick.
+  if (ctx.meditationItem) {
+    const { md, ...item } = ctx.meditationItem;
+    const buffs = asList(ctx.state.activeMeditationBuffs).filter((b) => b && b.stat);
+    const onPick = md.name && ctx.state.meditationSketchId === md.id;
+    const good = new Set((md.pool || []).filter((k) => (md.gain[k] || 0) > 0.002));
+    const have = buffs.filter((b) => good.has(b.stat));
+    const kind = !buffs.length || !onPick ? 'do' : have.length ? 'ok' : 'tip';
+    const now = !buffs.length ? 'You have no meditation buffs on.'
+      : `On now${ctx.state.meditationSketchId ? ` (from ${sketchName(ctx, ctx.state.meditationSketchId)})` : ''}: ${buffs.map((b) => `${camelWords(b.stat)} ×${Number(num(b.multiplier).toPrecision(3))}`).join(', ')}.${kind === 'tip' ? ' None of them is one that helps; meditating again could roll better.' : ''}`;
+    items.push({ ...item, kind, text: kind === 'ok' ? `Meditation: on ${md.name}, good` : item.text, sub: `${now} ${item.sub}` });
+  }
   // 2b. Precise Eraser: the sketch that half HP makes beatable and is worth the most.
   if (ctx.state.preciseEraserUnlocked) {
     const uses = 1 + num(ctx.fund.preciseEraserUses);
@@ -3195,17 +3210,26 @@ function beatEveryRun(ctx) {
     const erased = asList(ctx.state.erasedSketchIds);
     const here = new Set(ctx.state.availableSketches || []);
     const runWins = ctx.state.sketchRunVictories || {};
-    const opts = rows.filter((r) => r.erasedChance >= BEATABLE && r.value > 0).sort((x, y) => y.value - x.value);
+    // What erasing adds: the sketch's worth times the win chance it gains (to 90%+, the kill plan
+    // takes it this run). Only this run's sketches: the erased list and the uses reset at Redraw.
+    const lift = (r) => r.value * (Math.min(1, r.erasedChance || 0) - r.chance);
+    const opts = rows.filter((r) => r.erasedChance >= BEATABLE && r.value > 0 && lift(r) > 0.01).sort((x, y) => lift(y) - lift(x));
+    const inRun = opts.filter((r) => here.has(r.id) && !erased.includes(r.id) && !(runWins[r.id] > 0));
     const pct = (x) => `${Math.round(x * 100)}%`;
     const why = (r) => `${r.name}: ${pct(r.chance)} → ${pct(r.erasedChance)} at your best run's stats${r.winPts != null ? `, its run of rewards +${Math.round(r.winPts * 100)} pts against the Artist` : ''}${r.isNew ? ', and a first win puts it in your Glossary so you can guarantee it' : ''}`;
-    const nowPick = opts.find((r) => here.has(r.id) && !erased.includes(r.id) && !(runWins[r.id] >= ctx.maxVictories));
+    const nowPick = inRun[0];
     const left = uses - erased.length;
+    const elsewhere = opts.filter((r) => !here.has(r.id)).slice(0, 3);
+    const later = elsewhere.length ? ` In later runs, when they spawn: ${elsewhere.map((r) => `${r.name} (${pct(r.chance)} → ${pct(r.erasedChance)})`).join(', ')}.` : '';
     if (left > 0 && nowPick) {
       items.push({ kind: 'do', text: `Precise Eraser (${uses} a run): erase ${nowPick.name}`,
-        sub: `It halves its HP for the whole run (÷${div.toFixed(2)}). ${why(nowPick)}.${opts[0] !== nowPick ? ` Best when it spawns: ${opts[0].name}.` : ''} The erased list resets at every Redraw.` });
+        sub: `It halves its HP for the whole run (÷${div.toFixed(2)}). ${why(nowPick)}${nowPick.chance < 0.9 && nowPick.erasedChance >= 0.9 ? '; at 90%+ the kill plan can take it this run' : ''}.${inRun[1] ? ` Next best here: ${inRun[1].name} (${pct(inRun[1].chance)} → ${pct(inRun[1].erasedChance)}).` : ''} Uses don't carry over: the erased list resets at every Redraw.${later}` });
+    } else if (erased.length) {
+      items.push({ kind: 'ok', text: `Precise Eraser: used on ${erased.map((id) => sketchName(ctx, id)).join(', ')}`,
+        sub: `Erasing halves a sketch's HP for the whole run (÷${div.toFixed(2)}); it resets at every Redraw.${later}` });
     } else if (opts.length) {
-      items.push({ kind: left > 0 ? 'tip' : 'ok', text: left > 0 ? `Precise Eraser: save it for ${opts[0].name}` : `Precise Eraser: used on ${erased.map((id) => sketchName(ctx, id)).join(', ')}`,
-        sub: `Erasing halves a sketch's HP for the whole run (÷${div.toFixed(2)}). Worth it on: ${opts.slice(0, 3).map(why).join('; ')}.${left > 0 ? ' None of them is in this run yet.' : ''}` });
+      items.push({ kind: 'note', text: 'Precise Eraser: nothing in this run needs it',
+        sub: `Erasing halves a sketch's HP for the whole run (÷${div.toFixed(2)}), but nothing unbeaten in this run gains enough from it.${later}` });
     }
   }
   // 3. The Shop, during the run: levels reset at every Redraw.

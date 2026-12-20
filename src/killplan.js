@@ -171,24 +171,11 @@ function killPlan(state, data, inputs) {
     .map(([id, gone]) => ({ ...describe(id), removes: gone ? describe(gone) : null }));
   const junk = unbeaten.filter((id) => !planned.has(id) && !keep(id));
 
-  // Priorities: the first planned kills get 1, 2, 3… in order (auto-challenge farms each to the
-  // cap before the next, so the order holds); a tool source waits at the last number; every
-  // other unbeaten sketch goes to X so auto-challenge can't give it a first win.
-  const want = new Map();
-  steps.slice(0, Math.max(1, maxPriority - 1)).forEach((s, i) => want.set(s.id, i + 1));
-  for (const id of unbeaten) {
-    if (want.has(id)) continue;
-    if (value(id).why.includes('tool')) { want.set(id, maxPriority); continue; }
-    // X only where it matters: auto-challenge already skips hidden sketches, and one you can't
-    // win yet can't take a first win (the plan is redone after every save, so it comes up then).
-    if (!hidden.has(id) && !planned.has(id) && (chances[id] || 0) >= 0.01) want.set(id, 0);
-  }
+  // Priorities: the plan changes after every kill, so it doesn't juggle 1–5 and X. Every planned
+  // kill goes to 1 and the rest stays as you have it; the plan is redone after every save.
   const label = (p) => (p === null || p === undefined ? 'unset' : p === 0 ? 'X' : String(p));
-  const changes = [...want.entries()]
-    .filter(([id, p]) => (priorities[id] === undefined ? 9 : priorities[id]) !== p)
-    .map(([id, p]) => ({ id, name: info.get(id).name, rarity: info.get(id).rarity, from: label(priorities[id]), to: label(p), hidden: hidden.has(id) }))
-    // Frames first: only a Frame's first win can remove a Frame (Mega Pan, say).
-    .sort((a, b) => RANK[b.rarity] - RANK[a.rarity]);
+  const changes = steps.filter((s) => priorities[s.id] !== 1)
+    .map((s) => ({ id: s.id, name: info.get(s.id).name, rarity: info.get(s.id).rarity, from: label(priorities[s.id]), to: '1', hidden: hidden.has(s.id) }));
 
   return {
     steps, holds, later: later.map((l) => ({ ...l, atRisk: rarityThreat(l, steps) })), junkCount: junk.length,
