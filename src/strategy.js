@@ -2844,7 +2844,7 @@ let beatMemo = { key: null, value: null };
 let valueMemo = { key: null, value: null };
 let valueDone = null; // the last fully measured set, used while a new one is measured
 // Kept on disk by main.js, so a restart uses the last set at once instead of the stat-share guess.
-const CACHE_VERSION = 1;
+const CACHE_VERSION = 2; // 1 could hold a flat set (all scores ~0)
 function getArtistCache() { return valueDone ? { version: CACHE_VERSION, universe: valueDone.universe, value: valueDone.value } : null; }
 function setArtistCache(c) {
   if (c && c.version === CACHE_VERSION && c.universe && c.value && c.value.pts) valueDone = { universe: c.universe, value: { ...c.value, worth: null } };
@@ -2866,7 +2866,8 @@ function artistValues(ctx, rows, eff) {
   const PP = planStats(ctx);
   const retry = retryTarget(ctx, sk, u, PP);
   if (!retry) return null;
-  const key = [u.id, Math.round(lg(PP.attack) * 5), Math.round(lg(PP.maxHp) * 5), retry.atk, retry.hp].join('|');
+  const target = scoringTarget(ctx, sk, u, PP, retry);
+  const key = [u.id, Math.round(lg(PP.attack) * 5), Math.round(lg(PP.maxHp) * 5), target.atk, target.hp].join('|');
   // Roughs and Frames (guarantee picks), and whatever is in this run's list (the kill plan).
   const here = new Set(ctx.state.availableSketches || []);
   const wanted = (r) => (r.chance >= BEATABLE || r.erasedChance >= BEATABLE) && r.gains.length && (r.rarity === 'rough' || r.rarity === 'framed' || ((r.rarity === 'scrap' || here.has(r.id)) && (ctx.guaranteedNow.has(r.id) || here.has(r.id))));
@@ -2881,7 +2882,9 @@ function artistValues(ctx, rows, eff) {
     const battle = ctx.state.battleStats || {};
     const pool = {};
     for (const r of rows) if (wanted(r)) for (const g of r.gains) pool[g.stat] = (pool[g.stat] || 0) + g.amount * effOf(g.stat);
-    const P0 = { ...PP, attack: (PP.attack || 0) * retry.atk, maxHp: (PP.maxHp || 0) * retry.hp };
+    // Your best run here as it was, with only ATK and HP scaled to the scoring target. (Raising
+    // the other stats to a guessed late-run value pushed the odds to 67% and flattened every score.)
+    const P0 = { ...PP, attack: (PP.attack || 0) * target.atk, maxHp: (PP.maxHp || 0) * target.hp };
     const scale = {}, mult = {};
     for (const k of Object.keys(pool)) {
       const base = num((T.get(k) || {}).base);
@@ -2894,7 +2897,6 @@ function artistValues(ctx, rows, eff) {
       // Your stat over its battle value now: Shop, skills and the universe. Outside ATK and HP it
       // hardly moves during a run (Dodge ×1.17 early, ×1.18 late), so it converts rewards exactly.
       mult[k] = base + num(battle[k]) !== 0 && pNow > 0 ? pNow / (base + num(battle[k])) : 1;
-      P0[k] = Math.max(num(PP[k]), late * mult[k]);
     }
     if (pool.attackSpeed !== undefined) {
       const b = num((T.get('attackSpeed') || {}).base) + num(battle.attackSpeed);
@@ -2903,7 +2905,7 @@ function artistValues(ctx, rows, eff) {
     const base = longShot(P0, sk, u, ctx.ta, opts).winRate;
     // ATK and HP together, for what a Glossary entry is worth (it raises both for good).
     const both = longShot({ ...P0, attack: P0.attack * 1.1, maxHp: P0.maxHp * 1.1 }, sk, u, ctx.ta, opts).winRate;
-    v = { key, P0, sk, scale, mult, retry, base, perAtkHp: Math.max(0, (both - base) / 0.1), pts: {}, left: 0 };
+    v = { key, P0, sk, scale, mult, retry: target, base, perAtkHp: Math.max(0, (both - base) / 0.1), pts: {}, left: 0 };
     valueMemo = { key, value: v };
   }
   const order = (r) => (here.has(r.id) ? 0 : ctx.guaranteedNow.has(r.id) ? 1 : r.isNew ? 3 : 2);
@@ -2929,8 +2931,30 @@ function artistValues(ctx, rows, eff) {
     done++;
   }
   v.left = todo.length - done;
-  if (!v.left) valueDone = { universe: u.id, value: v };
+  // A finished set where nothing moves the odds says nothing (the target was too easy or too
+  // hard): it is not used, and the stat-share guess or the last good set stays.
+  const top = Math.max(0, ...Object.values(v.pts));
+  v.flat = !v.left && top < 0.05;
+  if (!v.left && !v.flat) valueDone = { universe: u.id, value: v };
   return v;
+}
+
+// The ATK (and HP) multiple of your best run to score sketches at: the first that wins about a
+// fifth of the time, so each sketch's rewards move the odds visibly. At least the fight target.
+const scoreTargets = new Map();
+function scoringTarget(ctx, sk, u, PP, retry) {
+  const key = [u.id, Math.round(lg(PP.attack) * 20), Math.round(lg(PP.maxHp) * 20), retry.atk, retry.hp].join('|');
+  if (scoreTargets.has(key)) return scoreTargets.get(key);
+  let pick = { atk: retry.atk, hp: retry.hp };
+  for (const a of [1, 1.5, 2, 3, 4, 5, 6, 7, 8, 10, 12, 15, 20, 25, 30, 40, 50, 70, 100]) {
+    if (a < retry.atk) continue;
+    pick = { atk: a, hp: retry.hp };
+    const w = longShot({ ...PP, attack: (PP.attack || 0) * a, maxHp: (PP.maxHp || 0) * retry.hp }, sk, u, ctx.ta, { budgetMs: 1e9, maxRuns: 300, raw: true }).winRate;
+    if (w >= 0.2) break;
+  }
+  if (scoreTargets.size > 8) scoreTargets.delete(scoreTargets.keys().next().value);
+  scoreTargets.set(key, pick);
+  return pick;
 }
 
 // The stats the plan is made for: your best run in this universe (`highestRunStatsByUniverse`, kept
@@ -3010,7 +3034,7 @@ function beatCandidates(ctx) {
   // around reading to reading; so a new set is used only once complete, the last one until then.
   const fresh = artistValues(ctx, rows, eff);
   const measuring = fresh ? fresh.left : 0;
-  const W = !fresh ? null : !fresh.left ? fresh : valueDone && valueDone.universe === ctx.universe.id ? valueDone.value : null;
+  const W = !fresh ? null : !fresh.left && !fresh.flat ? fresh : valueDone && valueDone.universe === ctx.universe.id ? valueDone.value : null;
   const pool = {};
   for (const r of rows) if (r.chance >= BEATABLE) for (const g of r.gains) pool[g.stat] = (pool[g.stat] || 0) + g.amount * eff;
   const scaleOf = (k) => (W && W.scale[k]) || Math.max(Math.abs(num(battle[k])), Math.abs(pool[k] || 0) * 0.5, 1);
