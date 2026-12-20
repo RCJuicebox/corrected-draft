@@ -2404,20 +2404,23 @@ function statGrowth(ctx) {
 // The cheapest ATK and HP multiples at which the Artist is worth retrying: about 2% a try with Auto
 // Retry (it costs nothing but time), 10% without. Long-run odds, since a few % needs many fights.
 // Memoized per stat level, as it takes a few seconds.
-let retryMemo = { key: null, value: null };
-function retryTarget(ctx, sk, u) {
+const retryMemos = new Map();
+let retryMemo = { key: null, value: null }; // the last one asked for, for meditationPick's memo
+function retryTarget(ctx, sk, u, P = ctx.P) {
   const goal = ctx.state.autoRetryUnlocked ? 0.02 : 0.1;
-  const key = [u.id, JSON.stringify(sk.stats), Math.round(lg(ctx.P.attack) * 20), Math.round(lg(ctx.P.maxHp) * 20), goal].join('|');
-  if (retryMemo.key === key) return retryMemo.value;
+  const key = [u.id, JSON.stringify(sk.stats), Math.round(lg(P.attack) * 20), Math.round(lg(P.maxHp) * 20), goal].join('|');
+  if (retryMemos.has(key)) { retryMemo = { key, value: retryMemos.get(key) }; return retryMemo.value; }
   let best = null;
   for (const h of [1, 2, 3, 5, 10]) {
     for (const a of [1, 1.5, 2, 3, 4, 5, 6, 7, 8, 10, 15, 20, 30]) {
       const cost = Math.log10(a) + Math.log10(h);
       if (best && cost >= best.cost) break;
-      const r = longShot({ ...ctx.P, attack: (ctx.P.attack || 0) * a, maxHp: (ctx.P.maxHp || 0) * h }, sk, u, ctx.ta, { budgetMs: 120, maxRuns: 300, raw: true });
+      const r = longShot({ ...P, attack: (P.attack || 0) * a, maxHp: (P.maxHp || 0) * h }, sk, u, ctx.ta, { budgetMs: 120, maxRuns: 300, raw: true });
       if (r.winRate >= goal) { best = { atk: a, hp: h, winRate: r.winRate, avgFight: r.avgFight, cost, goal }; break; }
     }
   }
+  if (retryMemos.size > 4) retryMemos.delete(retryMemos.keys().next().value);
+  retryMemos.set(key, best);
   retryMemo = { key, value: best };
   return best;
 }
@@ -2799,10 +2802,93 @@ function rollable(ctx, rarity) {
 // Every sketch this universe can roll that gives ATK or HP, is new to your Glossary, or pays for
 // the Artist tool, with your win chance and its worth for a run. Memoized per stat level.
 let beatMemo = { key: null, value: null };
+let valueMemo = { key: null, value: null };
+const FALLBACK_W = { attack: 1, maxHp: 0.6, armor: 0.3 }; // used when there is no Artist fight to measure against
+const MEASURE_MS = 1000; // simulation time per reading (all sections together); the rest waits for the next one
+
+// What each sketch is worth for clearing the universe: how much its whole run of rewards raises
+// your chance against the Artist at the fight target (ATK ×n, HP ×m of your best run here). Each
+// sketch is simulated on its own (400 fights), because the gains are far from linear: the first
+// ATK counts for much more than a big single step suggests. Glossary multiplies only ATK and HP;
+// other stats keep their own scale (Shop upgrades, caps). Measured a little per reading and kept
+// until your best run moves.
+function artistValues(ctx, rows, eff) {
+  const u = ctx.universe;
+  if (!u || !u.artistStats) return null;
+  const homeLevel = ctx.state.gameMode === 'standard' ? Number(ctx.mv.homeArtistDifficulty) || 0 : 0;
+  const sk = { id: `artist:${u.id}`, stats: artistAt(u.artistStats, homeLevel) };
+  const PP = planStats(ctx);
+  const retry = retryTarget(ctx, sk, u, PP);
+  if (!retry) return null;
+  const key = [u.id, Math.round(lg(PP.attack) * 5), Math.round(lg(PP.maxHp) * 5), retry.atk, retry.hp].join('|');
+  const wanted = (r) => r.chance >= BEATABLE && r.gains.length && (r.rarity === 'rough' || r.rarity === 'framed' || (r.rarity === 'scrap' && ctx.guaranteedNow.has(r.id)));
+  let v = valueMemo.key === key ? valueMemo.value : null;
+  const opts = { budgetMs: 1e9, maxRuns: 400, raw: true };
+  if (!v) {
+    const T = new Map((ctx.data.statTable || []).map((r) => [r.key, r]));
+    const battle = ctx.state.battleStats || {};
+    const pool = {};
+    for (const r of rows) if (wanted(r)) for (const g of r.gains) pool[g.stat] = (pool[g.stat] || 0) + g.amount * eff;
+    const P0 = { ...PP, attack: (PP.attack || 0) * retry.atk, maxHp: (PP.maxHp || 0) * retry.hp };
+    const scale = {};
+    for (const k of Object.keys(pool)) {
+      const base = num((T.get(k) || {}).base);
+      const late = base + Math.max(Math.abs(num(battle[k])), Math.abs(pool[k]) * 0.5); // battle value late in a run
+      scale[k] = late || 1;
+      if (k === 'attack' || k === 'maxHp' || k === 'attackSpeed' || pool[k] < 0) continue;
+      const pNow = num(ctx.P[k]);
+      const mult = base + num(battle[k]) > 0 && pNow > 0 ? pNow / (base + num(battle[k])) : 1;
+      P0[k] = Math.max(num(PP[k]), late * mult);
+    }
+    const base = longShot(P0, sk, u, ctx.ta, opts).winRate;
+    // ATK and HP together, for what a Glossary entry is worth (it raises both for good).
+    const both = longShot({ ...P0, attack: P0.attack * 1.1, maxHp: P0.maxHp * 1.1 }, sk, u, ctx.ta, opts).winRate;
+    v = { key, P0, sk, scale, retry, base, perAtkHp: Math.max(0, (both - base) / 0.1), pts: {}, left: 0 };
+    valueMemo = { key, value: v };
+  }
+  const order = (r) => (ctx.guaranteedNow.has(r.id) ? 0 : r.isNew ? 2 : 1);
+  const todo = rows.filter((r) => wanted(r) && !(r.id in v.pts)).sort((x, y) => order(x) - order(y));
+  if (ctx.measureUntil === undefined) ctx.measureUntil = Date.now() + MEASURE_MS;
+  let done = 0;
+  for (const r of todo) {
+    if (Date.now() > ctx.measureUntil) break;
+    const P = { ...v.P0 };
+    for (const g of r.gains) {
+      const add = g.amount * eff;
+      const sc = v.scale[g.stat] || Math.max(1, Math.abs(add));
+      P[g.stat] = P[g.stat] ? P[g.stat] * (1 + add / sc) : add;
+    }
+    v.pts[r.id] = longShot(P, sk, u, ctx.ta, opts).winRate - v.base;
+    done++;
+  }
+  v.left = todo.length - done;
+  return v;
+}
+
+// The stats the plan is made for: your best run in this universe (`highestRunStatsByUniverse`, kept
+// by the game per stat), or now if that is higher. So the picks hold still while a run grows.
+function planStats(ctx) {
+  const best = ((ctx.state.highestRunStatsByUniverse || {})[ctx.universe && ctx.universe.id]) || {};
+  const P = { ...ctx.P };
+  for (const [k, v] of Object.entries(best)) {
+    const n = num(v);
+    if (!Number.isFinite(n)) continue;
+    P[k] = k === 'attackSpeed' ? (P[k] > 0 ? Math.min(P[k], n) : n) : Math.max(num(P[k]), n);
+  }
+  return P;
+}
+
+// How the picks were weighed, in a sentence.
+function weightsNote(W) {
+  if (!W) return 'Weighed by ATK, HP and Armor (no Artist fight to measure against yet), at your best run in this universe.';
+  return `Each is what a full run of its rewards adds to your chance against the Artist at ATK ×${W.retry.atk}${W.retry.hp > 1 ? ` and HP ×${W.retry.hp}` : ''} of your best run here (${Math.round(W.base * 100)}% a try without it).${W.left ? ` Still measuring ${W.left} sketches, so the picks may shift over the next readings.` : ''}`;
+}
+
 function beatCandidates(ctx) {
-  const key = [ctx.universe && ctx.universe.id, Math.round(lg(ctx.P.attack) * 50), Math.round(lg(ctx.P.maxHp) * 50), ctx.redrawCount,
-    (ctx.state.glossaryUnlocks || []).length, ctx.mv.currentUniverseArtistUnlocked ? 1 : 0].join('|');
-  if (beatMemo.key === key) return beatMemo.value;
+  const PP = planStats(ctx);
+  const key = [ctx.universe && ctx.universe.id, ctx.redrawCount, (ctx.state.glossaryUnlocks || []).length,
+    ctx.mv.currentUniverseArtistUnlocked ? 1 : 0, valueMemo.key, Math.round(lg(PP.attack) * 10), Math.round(lg(PP.maxHp) * 10)].join('|');
+  if (beatMemo.key === key && !(beatMemo.value.weights && beatMemo.value.weights.left)) return beatMemo.value;
   const glossary = new Set(ctx.state.glossaryUnlocks || []);
   const gloss = Math.max(1, num(ctx.state.glossaryMultiplier));
   const statMult = num(((ctx.universe && ctx.universe.constraints) || {}).statRewardMultiplier) || 1;
@@ -2813,23 +2899,35 @@ function beatCandidates(ctx) {
   const toolOpen = tool && tool.haveLog < tool.costLog;
   const rows = [];
   for (const x of list) {
-    const gains = (x.statRewards || []).filter((r) => BEAT_W[r.stat] && r.amount > 0);
+    const gains = (x.statRewards || []).filter((r) => typeof r.amount === 'number' && r.amount !== 0);
     const isNew = !glossary.has(x.id) && GLOSS_VALUE[x.rarity] > 0;
     const pay = toolOpen ? rewardLog(ctx, x, tool.cur) : -Infinity;
     if (!gains.length && !isNew && pay === -Infinity) continue;
-    const glossValue = isNew ? 2 * (GLOSS_VALUE[x.rarity] / gloss) * (BEAT_W.attack + BEAT_W.maxHp) : 0;
+    // Odds at your best run's stats: that is the run a plan is for.
     const known = ctx.fights.find((f) => f.id === x.id);
-    const chance = known ? known.winRate : estimateFight(ctx.P, x, ctx.universe, ctx.ta).winRate;
+    const chance = Math.max(known ? known.winRate : 0, estimateFight(PP, x, ctx.universe, ctx.ta).winRate);
     rows.push({ id: x.id, name: x.name, rarity: x.rarity, gains: gains.map((g) => ({ stat: g.stat, amount: g.amount })),
-      isNew, statValue: 0, glossValue, chance, payLog: pay });
+      isNew, statValue: 0, glossValue: 0, chance, payLog: pay });
   }
-  // Each stat gain as a share of what a run can hold: half of everything you can beat early in a
-  // run, the battle stats you have once past that.
-  const pool = { attack: 0, maxHp: 0 };
-  for (const r of rows) if (r.chance >= BEATABLE) for (const g of r.gains) pool[g.stat] += g.amount * eff;
-  const denom = (stat) => Math.max(num(battle[stat]), pool[stat] * 0.5, 1);
+  // Every stat counts by what it does against the Artist at the fight target; with no fight to
+  // measure, ATK, HP and Armor by their share of what a run holds.
+  ctx.guaranteedNow = new Set(asList(ctx.state.guaranteedSketchIds));
+  const W = artistValues(ctx, rows, eff);
+  const pool = {};
+  for (const r of rows) if (r.chance >= BEATABLE) for (const g of r.gains) pool[g.stat] = (pool[g.stat] || 0) + g.amount * eff;
+  const scaleOf = (k) => (W && W.scale[k]) || Math.max(Math.abs(num(battle[k])), Math.abs(pool[k] || 0) * 0.5, 1);
   for (const r of rows) {
-    for (const g of r.gains) r.statValue += BEAT_W[g.stat] * g.amount * eff / denom(g.stat);
+    // Linear stand-in: the fallback, and the order for sketches not measured yet (kept below any
+    // measured value).
+    let lin = 0;
+    for (const g of r.gains) { g.value = Math.abs(g.amount * eff / scaleOf(g.stat)); lin += (FALLBACK_W[g.stat] || 0) * Math.max(0, g.amount) * eff / scaleOf(g.stat); }
+    r.gains.sort((p, q) => q.value - p.value);
+    const measured = W && r.id in W.pts;
+    r.measured = !!measured;
+    r.statValue = measured ? Math.max(0, W.pts[r.id]) : W ? lin * 1e-6 : lin;
+    r.winPts = measured ? W.pts[r.id] : null;
+    // A new Glossary entry raises ATK and HP for good, by its share of the Glossary multiplier.
+    if (r.isNew) r.glossValue = 2 * (GLOSS_VALUE[r.rarity] / gloss) * (W ? W.perAtkHp : FALLBACK_W.attack + FALLBACK_W.maxHp);
     r.value = r.statValue + r.glossValue;
   }
   // The best payer for the Artist tool gets a guaranteed slot while the tool is still to buy.
@@ -2842,17 +2940,18 @@ function beatCandidates(ctx) {
   for (const c of new Set((ctx.data.shopUpgrades || []).map((x) => x.currency))) {
     if (num((ctx.state.totalEarnedCurrencies || {})[c]) > 0) { payable.add(c); continue; }
     const payers = list.filter((x) => (x.rewards || []).some((r) => r.currency === c && r.amount > 0)).slice(0, 12);
-    if (payers.some((x) => estimateFight(ctx.P, x, ctx.universe, ctx.ta).winRate >= BEATABLE)) payable.add(c);
+    if (payers.some((x) => estimateFight(PP, x, ctx.universe, ctx.ta).winRate >= BEATABLE)) payable.add(c);
   }
-  const value = { rows, eff, payable };
+  const value = { rows, eff, payable, weights: W };
   beatMemo = { key, value };
   return value;
 }
 
-const statWord = (stat) => (stat === 'attack' ? 'ATK' : 'HP');
-const gainsText = (g) => g.map((x) => `${statWord(x.stat)} +${Number(x.amount.toPrecision(3))}`).join(' · ');
+const statWord = (stat) => (stat === 'attack' ? 'ATK' : stat === 'maxHp' ? 'HP' : camelWords(stat).replace(/ Chance$/, ''));
+// Only the gains that count against the Artist (all of them when nothing was measured).
+const gainsText = (g) => g.slice(0, 3).map((x) => `${statWord(x.stat)} ${x.amount < 0 ? '' : '+'}${Number(x.amount.toPrecision(3))}`).join(' · ');
 const rowText = (r) => {
-  const bits = [gainsText(r.gains), r.isNew ? 'new' : '', r.toolSource ? 'pays the tool' : ''].filter(Boolean);
+  const bits = [gainsText(r.gains), r.winPts !== null && r.winPts !== undefined ? `${r.winPts >= 0 ? '+' : ''}${Math.round(r.winPts * 100)} pts` : '', r.isNew ? 'new' : '', r.toolSource ? 'pays the tool' : ''].filter(Boolean);
   return bits.length ? `${r.name} (${bits.join(', ')})` : r.name;
 };
 
@@ -2864,6 +2963,7 @@ function brushWhere(ctx, id) {
   return `preset ${i + 1}${presets[i].name ? ` “${presets[i].name}”` : ''}${i < 10 ? ` (Shift+${(i + 1) % 10})` : ''}`;
 }
 
+const asList = (v) => (Array.isArray(v) ? v : v && typeof v === 'object' ? Object.keys(v) : []);
 const sketchName = (ctx, id) => (ctx.info.get(id) || {}).name || id;
 
 // The Paragon chain (`vt` in the game): each needs the one before it guaranteed, and all of them
@@ -2882,13 +2982,14 @@ function guaranteeable(ctx, id, chosen) {
 function beatEveryRun(ctx) {
   const u = ctx.universe;
   if (!u || ctx.mv.currentUniverseArtistDefeated) return [];
-  const { rows, payable } = beatCandidates(ctx);
+  const { rows, payable, weights: W } = beatCandidates(ctx);
   const items = [];
   const sel = ctx.state.guaranteedSketchSelections || {};
   const chosenAll = new Set(Object.values(sel).flatMap((v) => (Array.isArray(v) ? v : [])));
   const paragonSlots = Math.max(1, num(ctx.fund.paragonSlots) || 3);
   // 1. Guaranteed slots, per rarity, for the next Redraw. Only sketches the game lets you pick.
   const blocked = [];
+  const guaranteePlan = [];
   for (const [rar, label] of [['rough', 'Roughs'], ['framed', 'Frames']]) {
     const slots = num(ctx.fund[`${rar}Sketches`]);
     if (!slots || !rollable(ctx, rar)) continue;
@@ -2916,15 +3017,16 @@ function beatEveryRun(ctx) {
       used += cost;
     }
     const want = new Set([...picks.map((p) => p.id), ...kept]);
+    guaranteePlan.push({ rar, ids: [...want] });
     const add = picks.filter((p) => !cur.includes(p.id));
     const drop = cur.filter((id) => !want.has(id)).map((id) => sketchName(ctx, id));
     items.push({ kind: add.length ? 'do' : 'ok',
       text: add.length ? `Guaranteed ${label} (${slots}): add ${add.map((p) => p.name).join(', ')}` : `Guaranteed ${label} (${slots}): already right`,
-      sub: `${drop.length ? `Drop ${drop.join(', ')}. ` : ''}The ${slots}: ${[...picks.map(rowText), ...kept.map((id) => `${sketchName(ctx, id)} (keep: nothing better you can guarantee)`)].join('; ')}. The best ATK and HP among sketches you can guarantee (beaten in this universe) and beat in a run; they apply from your next Redraw.` });
+      sub: `${drop.length ? `Drop ${drop.join(', ')}. ` : ''}The ${slots}: ${[...picks.map(rowText), ...kept.map((id) => `${sketchName(ctx, id)} (keep: nothing better you can guarantee)`)].join('; ')}. ${weightsNote(W)} Only sketches beaten in this universe can be guaranteed; the picks apply from your next Redraw.` });
   }
   // Worth guaranteeing but not allowed yet.
   const para = blocked.filter((r) => PARAGON_CHAIN.includes(r.id));
-  const fresh = blocked.filter((r) => !PARAGON_CHAIN.includes(r.id) && r.statValue > 0).slice(0, 6);
+  const fresh = blocked.filter((r) => !PARAGON_CHAIN.includes(r.id) && r.statValue > 0).sort((x, y) => y.value - x.value).slice(0, 6);
   if (fresh.length) {
     items.push({ kind: 'tip', text: `Beat once to make guaranteeable: ${fresh.map((r) => r.name).join(', ')}`,
       sub: `You can only guarantee sketches already beaten in this universe. When one of these spawns, give it a first win (the kill plan counts new Glossary entries): ${fresh.map(rowText).join('; ')}.` });
@@ -2934,24 +3036,28 @@ function beatEveryRun(ctx) {
     items.push({ kind: 'locked', text: `${r.name} can't be guaranteed yet`,
       sub: `Paragons need the Paragon Attainment skill${st ? ` (${fmtLog(st.costLog)} QE${st.locked ? `; ${st.locked}` : ''})` : ''}, and then take ${paragonSlots} ${r.rarity === 'rough' ? 'Rough' : 'Frame'} slots (2 with Paragon Efficiency, 1 with Paragon Singularity). Until then, beat it whenever it spawns: ${rowText(r)}.` });
   }
-  // 2. Reward Boosters: this run's unbeaten sketches, before their first win.
+  // 2. Reward Boosters: the same picks every run, from the sketches guaranteed to spawn, so they
+  // can go on before the first win (only wins after the boost count).
   if (ctx.state.rewardBoosterUnlocked) {
     const uses = 1 + num(ctx.fund.rewardBoosterUses);
     const now = [...(ctx.state.boostedSketchIds || [])];
     const runWins = ctx.state.sketchRunVictories || {};
-    const here = new Set(ctx.state.availableSketches || []);
     const ok = (r) => r.rarity === 'scrap' || r.rarity === 'rough' || (r.rarity === 'framed' && num(ctx.fund.boosterFramed) > 0);
     const pct = Math.round(num(ctx.fund.rewardBoosterEffect) || 50);
-    const left = uses - now.length;
-    const picks = rows.filter((r) => ok(r) && here.has(r.id) && !(runWins[r.id] > 0) && !now.includes(r.id) && r.statValue > 0 && r.chance >= BEATABLE)
-      .sort((a, b) => b.statValue - a.statValue).slice(0, Math.max(0, left));
-    const usedText = now.length ? ` Used this run: ${now.map((id) => sketchName(ctx, id)).join(', ')}.` : '';
-    if (left > 0 && picks.length) {
-      items.push({ kind: 'do', text: `Reward Booster${picks.length > 1 ? 's' : ''}: ${picks.map((p) => p.name).join(' and ')}`,
-        sub: `+${pct}% on their stat rewards. Boost before the first win: only wins after it count.${usedText} The biggest ATK/HP sketch${picks.length > 1 ? 'es' : ''} in this run not beaten yet.` });
-    } else {
-      items.push({ kind: left > 0 ? 'tip' : 'ok', text: left > 0 ? 'Reward Boosters: nothing worth boosting left this run' : `Reward Boosters: all ${uses} used this run`,
-        sub: `${usedText.trim()} Next run, boost the biggest ATK or HP sketch before its first win: they are listed first in the guarantees above.`.trim() });
+    const thisRun = new Set(asList(ctx.state.guaranteedSketchIds));
+    const planned = new Set(guaranteePlan.flatMap((g) => g.ids));
+    const pickFrom = (set) => rows.filter((r) => set.has(r.id) && ok(r) && r.statValue > 0 && r.chance >= BEATABLE).sort((x, y) => y.statValue - x.statValue).slice(0, uses);
+    const picks = pickFrom(thisRun);
+    const next = pickFrom(planned);
+    if (picks.length) {
+      const state = (p) => now.includes(p.id) ? 'boosted' : runWins[p.id] > 0 ? `beaten ${runWins[p.id]}× unboosted` : 'not beaten yet';
+      const right = picks.every((p) => now.includes(p.id));
+      const changes = next.length && next.map((p) => p.id).join() !== picks.map((p) => p.id).join();
+      items.push({ kind: right ? 'ok' : 'do', text: `Reward Boosters, every run: ${picks.map((p) => p.name).join(' and ')}`,
+        sub: `+${pct}% on their rewards. Boost them at the start of the run, before their first win: only wins after it count. They are your guaranteed sketches worth the most against the Artist: ${picks.map(rowText).join('; ')}. This run: ${picks.map((p) => `${p.name} ${state(p)}`).join(', ')}${now.filter((id) => !picks.some((p) => p.id === id)).length ? `; also used on ${now.filter((id) => !picks.some((p) => p.id === id)).map((id) => sketchName(ctx, id)).join(', ')}` : ''}.${changes ? ` With the guarantees above, from next run: ${next.map((p) => p.name).join(' and ')}.` : ''}` });
+    } else if (next.length) {
+      items.push({ kind: 'tip', text: `Reward Boosters, from next run: ${next.map((p) => p.name).join(' and ')}`,
+        sub: `+${pct}% on their rewards; boost them before their first win. Nothing guaranteed this run is worth a boost.` });
     }
   }
   // 3. The Shop, during the run: levels reset at every Redraw.
