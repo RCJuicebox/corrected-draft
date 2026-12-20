@@ -6,7 +6,8 @@
 // estimates: they ignore status effects and other rarer mechanics.
 
 const crypto = require('crypto');
-const { simulate, scaleEnemy } = require('./combat');
+const { simulate, scaleEnemy, setStatDefs, artistAt } = require('./combat');
+const { summarize: summarizeFights } = require('./fights');
 const { planBrushes } = require('./brushplan');
 const feats = require('./feats');
 
@@ -168,12 +169,26 @@ function timeToKill(hp, dps, interval, ramp) {
 
 // Fight odds from simulating the game's combat loop (see combat.js). `winRate` is the share of
 // simulated fights won; `ttk` the average time of a win, `ttd` of a loss (seconds).
+// `unknown` lists stats the simulator does not understand (a game update added them): then the
+// odds are a guess and the overlay says so.
 function estimateFight(P, enemy, universe, ta) {
   const vulnerable = Array.isArray((enemy.stats || {}).vulnerability);
   const r = simulate(P, enemy, universe, ta);
   let verdict = r.winRate >= 0.9 ? 'win' : r.winRate >= 0.35 ? 'close' : 'lose';
   if (verdict === 'win' && r.ttk > 180) verdict = 'slow';
-  return { verdict, ttk: r.ttk, ttd: r.ttd, winRate: r.winRate, vulnerable };
+  return { verdict, ttk: r.ttk, ttd: r.ttd, winRate: r.winRate, timeouts: r.timeouts, vulnerable, unknown: r.unknown || [] };
+}
+
+// Your stats for the simulator, with the stack-cap bonuses (`ia` in the game) attached.
+function combatPlayer(state) {
+  const P = playerStats(state);
+  const fund = state.fundamentals || {};
+  const eff = (state.multiverse || {}).resolvedEffects || {};
+  P._caps = {
+    Haste: Number(eff.hasteStackCapBonus) || 0,
+    Inspiration: (Number(fund.inspirationCapBonus) || 0) + (Number(eff.inspirationStackCapBonus) || 0),
+  };
+  return P;
 }
 
 // The old closed-form estimate, kept for comparison in tests: time for each side to bring the
@@ -225,6 +240,7 @@ function analyze(state, data, now = Date.now(), history = [], events = {}) {
   ctx.history = history || [];
   ctx.deaths = (events.deaths || []).filter((d) => d.redrawCount === ctx.redrawCount && now - d.t <= DEATH_WINDOW_MS);
   ctx.reset = events.reset || null;
+  ctx.fightLog = events.fightLog || [];
   const sections = [];
   const run = (title, fn, opts = {}) => {
     try {
@@ -242,9 +258,11 @@ function analyze(state, data, now = Date.now(), history = [], events = {}) {
       sub: 'A game update probably changed its layout. Advice that needs them is skipped. Re-run "npm run extract", and if that still reports 0, the extractor needs updating.' }] });
   }
   run('Do now', doNow);
+  run('Beat this universe', universePlan);
   run('Concept Milestones', milestones);
   run('Redraw', redraw);
   run('Fight plan', fightPlan);
+  run('Prediction check', predictionCheck);
   run('Skills to buy (Quintessence)', skills);
   run('Shop auto-buy', shop);
   run('Multiverse', multiverse);
@@ -467,7 +485,8 @@ function buildContext(state, data, now, history) {
   const universe = universes.find((u) => u.id === mv.currentUniverseId) || null;
   const currencies = data.currencyOrder && data.currencyOrder.length ? data.currencyOrder : Object.keys(state.currencies || {});
   const thresholds = data.milestonesLog10 && data.milestonesLog10.length ? data.milestonesLog10 : MILESTONE_FALLBACK;
-  const P = playerStats(state);
+  setStatDefs(data.statTable);
+  const P = combatPlayer(state);
   const ta = Number(fund.timeAcceleration) || 1;
   const maxVictories = Number(fund.maxVictories) || 0;
   const victories = state.sketchVictories || {};
@@ -903,10 +922,11 @@ function redraw(ctx) {
 }
 
 // Plain-language reasons a sketch beats you, from its scaled stats against yours.
-function blockers(ctx, f) {
-  const s = ctx.info.get(f.id);
+// `rawStats` gives the enemy's stats as they are (the Artist), instead of a sketch to scale.
+function blockers(ctx, f, rawStats = null) {
+  const s = rawStats ? { stats: rawStats } : ctx.info.get(f.id);
   if (!s) return [];
-  const E = scaleEnemy(s.stats || {}, ctx.universe);
+  const E = rawStats ? { ...rawStats } : scaleEnemy(s.stats || {}, ctx.universe);
   const P = ctx.P;
   const out = [];
   const imm = new Set(Array.isArray(E.immunities) ? E.immunities : []);
@@ -924,7 +944,45 @@ function blockers(ctx, f) {
   const eHit = (E.attack || 0) * ((E.maxDamage || 125) / 100) * Math.max(1, (E.critChance || 0) > 20 ? (E.critDmg || 150) / 100 : 1);
   if (eHit >= (P.maxHp || 1) * 0.5) out.push(`its hits (up to ~${fmt(eHit)}) take half or more of your ${fmt(P.maxHp)} HP`);
   if ((E.critChance || 0) >= 40 && (E.critDmg || 150) >= 300 && (P.glancingBlow || 0) < 30) out.push(`it crits ${Math.round(E.critChance)}% for ×${Math.round(E.critDmg) / 100}; Glancing Blow halves crits`);
+  // Energy Wave: about chance/100 stacks per attack, a tenth spent each second as that many plain
+  // hits that skip dodge, block and armor. Inspiration (+1% damage a stack, no cap on enemies)
+  // makes it and every hit grow the longer the fight goes.
+  if ((E.energyWaveChance || 0) >= 100) {
+    const perAtk = E.energyWaveChance / 100;
+    const atkPerSec = 1000 / Math.max(100, E.attackSpeed || 3000);
+    out.push(`its Energy Wave (~${Math.round(perAtk)} stacks a hit) spends a tenth of its stacks each second as hits of ${fmt(E.attack || 0)} that skip Armor, dodge and block: settles near ${fmt(perAtk * atkPerSec * (E.attack || 0))}/s before Inspiration. Kill it fast, or Energy Wave immunity`);
+  }
+  if ((E.inspirationChance || 0) >= 100) out.push(`it gains ~${Math.round(E.inspirationChance / 100)} Inspiration a second (+1% damage each, no cap for enemies), so it hits harder every second`);
+  if ((E.blockChance || 0) >= 30 && (E.blockAmount || 0) >= hit * 0.5) out.push(`it blocks ${Math.round(E.blockChance)}% of hits for ${fmt(E.blockAmount)} or more (your hits ~${fmt(hit)}), often all of a hit`);
+  if ((E.regen || 0) > 0) {
+    const pdps = hit * 1000 / Math.max(100, P.attackSpeed || 3000) * ctx.ta;
+    if (E.regen * ctx.ta >= pdps * 0.3) out.push(`it regenerates ${fmt(E.regen)} a tick (about ${Math.round(E.regen * ctx.ta / Math.max(1, pdps) * 100)}% of your damage a second); Freeze cuts regen, and over 100 stacks turns it into damage`);
+  }
+  if (Array.isArray(E.vulnerability)) {
+    const [stat, x] = E.vulnerability;
+    const label = camelWords(String(stat).replace(/Chance$/, ''));
+    out.push(`its weakness is ${label}: ×${fmt(x)} here (you have ${fmt(P[stat] || 0)}${/Chance$/.test(stat) ? '%' : ''}). ${weaknessHow(stat, x, E)}`);
+  }
   return out;
+}
+
+// What a vulnerability multiplies, in the game's rules, as advice.
+function weaknessHow(stat, x, E) {
+  switch (stat) {
+    case 'hotPotatoChance': return `Your hits pass it Hot Potato stacks; each time it attacks holding them there is a 15% chance they explode for stacks × ${fmt(x)}. One stack is ${fmt(x)} damage (its HP ${fmt(E.maxHp || 0)})`;
+    case 'thornsChance': return `Your Thorns stacks hurt it by stacks × ${fmt(x)} every time it hits you`;
+    case 'balloonChance': return `Balloon stacks on it grow 25% a second and pop for stacks × ${fmt(x)}`;
+    case 'irradiateChance': return `Irradiate on it deals stacks × ${fmt(x)} a second instead of the square root`;
+    case 'energyWaveChance': return `Your Energy Wave hits it ×${fmt(x)}`;
+    case 'critDmg': return `Your crits do ×${fmt(x)} more`;
+    case 'bleedChance': return `Bleed recoil on it is ×${fmt(x)}`;
+    case 'burnChance': return `Burn on it does ×${fmt(x)}`;
+    case 'poisonChance': return `Poison on it does ×${fmt(x)}`;
+    case 'blackFlameChance': return `Black Flame on it does ×${fmt(x)}`;
+    case 'frailtyChance': return `Frailty on it adds ×${fmt(x)} more damage`;
+    case 'parryDmg': return `Your parries reflect ×${fmt(x)} damage`;
+    default: return `Your ${camelWords(String(stat).replace(/Chance$/, ''))} stacks on it count ×${fmt(x)}`;
+  }
 }
 
 function fightPlan(ctx) {
@@ -939,14 +997,15 @@ function fightPlan(ctx) {
   const close = sorted.filter((f) => f.verdict === 'close' || f.verdict === 'slow');
   const lose = sorted.filter((f) => f.verdict === 'lose');
   if (target) items.push({ kind: 'note', text: `Sketches paying ${target} come first (your next milestone currency).` });
+  const unsure = (f) => (f.unknown && f.unknown.length ? ` · odds uncertain: the helper does not know ${f.unknown.map(camelWords).join(', ')} (a game update?)` : '');
   for (const f of farm.slice(0, 8)) {
     items.push({ kind: paysCurrency(f, target) ? 'focus' : 'farm', text: `${f.name}  ${f.wins}/${maxVictories}`,
-      sub: `Wins ${Math.round(f.winRate * 100)}% in ~${fmtSecs(f.ttk)} · pays ${rewardText(f)}` });
+      sub: `Wins ${Math.round(f.winRate * 100)}% in ~${fmtSecs(f.ttk)} · pays ${rewardText(f)}${unsure(f)}` });
   }
   if (farm.length > 8) items.push({ kind: 'note', text: `+${farm.length - 8} more beatable sketches.` });
   for (const f of close.slice(0, 4)) {
     items.push({ kind: 'risky', text: `${f.name}  ${f.wins}/${maxVictories}`,
-      sub: `${f.verdict === 'slow' ? `Winnable but slow (~${fmtSecs(f.ttk)})` : `Wins ${Math.round(f.winRate * 100)}% of fights`} · pays ${rewardText(f)}${f.verdict === 'close' ? ` · ${blockers(ctx, f).join('; ') || 'luck decides it'}` : ''}` });
+      sub: `${f.verdict === 'slow' ? `Winnable but slow (~${fmtSecs(f.ttk)})` : `Wins ${Math.round(f.winRate * 100)}% of fights`} · pays ${rewardText(f)}${f.verdict === 'close' ? ` · ${blockers(ctx, f).join('; ') || 'luck decides it'}` : ''}${unsure(f)}` });
   }
   if (lose.length) {
     // Closest fights first: those are the next to become beatable.
@@ -955,7 +1014,9 @@ function fightPlan(ctx) {
     items.push({ kind: 'skip', text: `Can't win yet (${lose.length}): hide or skip`,
       sub: `${names.join(', ')}${lose.length > 12 ? `, +${lose.length - 12} more` : ''}. Nearest to beatable first.` });
     // What stops the nearest ones, and whether more HP or ATK would be enough.
-    for (const f of byChance.slice(0, 3)) {
+    // The three nearest, plus any with a weakness to exploit (those need a plan, not more stats).
+    const detail = [...byChance.slice(0, 3), ...byChance.slice(3).filter((x) => x.vulnerable)].slice(0, 6);
+    for (const f of detail) {
       const s = ctx.info.get(f.id);
       const what = blockers(ctx, f);
       const tries = [['ATK ×2', { attack: 2 }], ['HP ×2', { maxHp: 2 }], ['ATK and HP ×2', { attack: 2, maxHp: 2 }]].map(([label, m]) => {
@@ -968,7 +1029,7 @@ function fightPlan(ctx) {
         sub: `${what.slice(1).join('; ')}${what.length > 1 ? '. ' : ''}${good ? `With ${good[0]} you would win about ${Math.round(good[1] * 100)}%.` : `Even ATK and HP ×2 wins only ${Math.round(tries[2][1] * 100)}%: it needs a specific counter, not raw stats.`} Pays ${rewardText(f)}.` });
     }
   }
-  items.push({ kind: 'note', text: 'Odds come from simulating the game’s combat 30–120 times with your stats. It skips a few rare stats (leap, remedy, wound, paralysis, surrealism, intercept), so check the combat log when a "likely" fight goes wrong.' });
+  items.push({ kind: 'note', text: 'Odds come from replaying the game’s own combat rules 30–120 times with your stats (every combat stat, Energy Wave and Inspiration included). The Prediction check below compares them with your real fights.' });
   return items;
 }
 
@@ -2248,6 +2309,257 @@ function featAlerts(state, data, now = Date.now()) {
   }
 }
 
+// ---------- Beat this universe ----------
+// The chain to a clear: buy the Artist tool (a currency amount), then beat the Artist. Built
+// from the game's rules: the fight simulator for what each fight needs, the reward formula for
+// what each win pays, and measured growth of your ATK and HP for how long it takes.
+
+// Power of ten of what one victory pays in `cur` against sketch `s` (`Ca`/`$g` in the game):
+// (amount × (1 + mult/100) × feat medals)^(1 + exponent), then the brush and universe multipliers
+// and the booster. Decay comes on top: victory k pays 1/(1 + k × decay) of this.
+function rewardLog(ctx, s, cur) {
+  const r = (s.rewards || []).find((x) => x.currency === cur && x.amount > 0);
+  if (!r || !effectWorksIn(ctx.universe, `reward:${cur}`)) return -Infinity;
+  const k = curKey(cur);
+  const add = 1 + num(ctx.fund[`${k}RewardMultiplier`]) / 100;
+  const exp = num(ctx.fund[`${k}RewardExponent`]);
+  const feat = Number(ctx.fund.featMedalMultiplier) > 1 ? Number(ctx.fund.featMedalMultiplier) : 1;
+  let l = Math.log10(r.amount) + (add > 1 ? Math.log10(add) : 0) + Math.log10(feat);
+  if (exp > 0 && l > 0) l *= 1 + exp;
+  const c = (ctx.universe && ctx.universe.constraints) || {};
+  l += Math.log10((Number(c.currencyRewardMultiplier) || 1) * (Number(c.allRewardMultiplier) || 1));
+  l += Math.log10(Number(ctx.equippedEffects[`reward:${cur}`]) || 1);
+  if ((ctx.state.boostedSketchIds || []).includes(s.id)) l += Math.log10(1 + (Number(ctx.fund.rewardBoosterEffect) || 50) / 100);
+  return l;
+}
+
+// Victories needed from `from` on for a sketch paying 10^perLog a victory (with decay) to pay
+// 10^needLog, or Infinity if even Max Victories is not enough.
+function victoriesFor(ctx, perLog, needLog, from) {
+  const d = Number(ctx.fund.rewardDecay) || 1;
+  const target = Math.pow(10, needLog - perLog);
+  let sum = 0;
+  for (let k = from; k < ctx.maxVictories; k++) { sum += 1 / (1 + k * d); if (sum >= target) return k - from + 1; }
+  return Infinity;
+}
+
+// Smallest ATK and HP multiples that win a fight at least 90% of the time (or null), searched on
+// a grid. `fightWith(P)` returns the win rate with player stats P.
+const MULTS = [1, 2, 3, 5, 10, 20, 30, 50, 100, 200, 500, 1000, 3000, 10000];
+function statsNeeded(P, fightWith) {
+  let best = null;
+  for (const h of [1, 2, 3, 5, 10, 30, 100, 300]) {
+    for (const a of MULTS) {
+      if (best && Math.log10(a) + Math.log10(h) >= best.cost) break;
+      const w = fightWith({ ...P, attack: (P.attack || 0) * a, maxHp: (P.maxHp || 0) * h });
+      if (w >= 0.9) { best = { atk: a, hp: h, winRate: w, cost: Math.log10(a) + Math.log10(h) }; break; }
+    }
+  }
+  return best;
+}
+
+// Your ATK and HP growth per hour in this Redraw, from the main process's readings.
+function statGrowth(ctx) {
+  const base = (ctx.history || []).filter((h) => h.redrawCount === ctx.redrawCount && ctx.now - h.t >= 600000 && h.atkLog !== undefined)
+    .sort((a, b) => a.t - b.t)[0];
+  if (!base) return null;
+  const hours = (ctx.now - base.t) / 3600000;
+  return { atk: (lg(ctx.P.attack) - base.atkLog) / hours, hp: (lg(ctx.P.maxHp) - base.hpLog) / hours, hours };
+}
+
+// Heavy (many simulations), so worked out at most every 3 minutes per universe and Redraw.
+let planMemo = { key: null, at: 0, value: null };
+function universeNeeds(ctx) {
+  const u = ctx.universe;
+  const key = `${u.id}|${ctx.redrawCount}|${(ctx.state.availableSketches || []).length}`;
+  if (planMemo.key === key && ctx.now - planMemo.at < 180000) return planMemo.value;
+  const homeLevel = ctx.state.gameMode === 'standard' ? Number(ctx.mv.homeArtistDifficulty) || 0 : 0;
+  const artistStats = u.artistStats ? artistAt(u.artistStats, homeLevel) : null;
+  const quick = { runs: 30 };
+  const artist = artistStats ? (() => {
+    const sk = { id: `artist:${u.id}`, stats: artistStats };
+    const run = (P) => simulate(P, sk, u, ctx.ta, { ...quick, raw: true });
+    const now = run(ctx.P);
+    return { stats: artistStats, now, need: now.winRate >= 0.9 ? null : statsNeeded(ctx.P, (P) => run(P).winRate) };
+  })() : null;
+  // Sketches still paying the tool currency, with what one victory pays and what beating them takes.
+  const tool = artistTool(ctx);
+  const payers = [];
+  if (tool) {
+    for (const id of ctx.state.availableSketches || []) {
+      const s = ctx.info.get(id);
+      if (!s) continue;
+      const wins = (ctx.state.sketchRunVictories || {})[id] || 0;
+      const perLog = rewardLog(ctx, s, tool.cur);
+      if (perLog === -Infinity || wins >= ctx.maxVictories) continue;
+      const f = ctx.fights.find((x) => x.id === id);
+      const est = f || estimateFight(ctx.P, s, u, ctx.ta);
+      const row = { id, name: s.name, perLog, wins, winRate: est.winRate, ttk: est.ttk, hidden: ctx.hidden.has(id) };
+      if (est.winRate < 0.9) row.need = statsNeeded(ctx.P, (P) => simulate(P, s, u, ctx.ta, quick).winRate);
+      payers.push(row);
+    }
+    payers.sort((a, b) => b.perLog - a.perLog);
+  }
+  const value = { artist, tool, payers, homeLevel };
+  planMemo = { key, at: ctx.now, value };
+  return value;
+}
+
+const multText = (n) => (n.atk > 1 ? `ATK ×${n.atk}` : '') + (n.atk > 1 && n.hp > 1 ? ' and ' : '') + (n.hp > 1 ? `HP ×${n.hp}` : '');
+
+function universePlan(ctx) {
+  const u = ctx.universe;
+  if (!u) return [];
+  if (ctx.mv.currentUniverseArtistDefeated) return [{ kind: 'ok', text: `You have beaten the Artist in ${universeLabel(u)}.`, sub: 'See Multiverse below for where to go next.' }];
+  if (!u.artistTool && !u.artistStats) return [];
+  const need = universeNeeds(ctx);
+  const items = [];
+  const growth = statGrowth(ctx);
+  const hoursFor = (n) => {
+    if (!growth || !n) return null;
+    const ha = n.atk > 1 ? (growth.atk > 0 ? Math.log10(n.atk) / growth.atk : Infinity) : 0;
+    const hh = n.hp > 1 ? (growth.hp > 0 ? Math.log10(n.hp) / growth.hp : Infinity) : 0;
+    return Math.max(ha, hh);
+  };
+  const etaText = (n) => {
+    const h = hoursFor(n);
+    if (h === null) return 'growth rate not measured yet (needs 10 minutes of readings)';
+    if (h === Infinity) return 'your ATK/HP are not growing in this Redraw right now';
+    return `about ${fmtSecs(h * 3600)} at this Redraw's growth (ATK ×${Math.pow(10, growth.atk).toFixed(2)}/h, HP ×${Math.pow(10, growth.hp).toFixed(2)}/h)`;
+  };
+  const t = need.tool;
+  const unlocked = !!ctx.mv.currentUniverseArtistUnlocked;
+  items.push({ kind: 'note', text: `Clear ${universeLabel(u)}: ${unlocked ? 'the Artist is unlocked, beat it' : `buy the Artist tool${t ? ` (${fmtLog(t.costLog)} ${t.cur})` : ''}, then beat the Artist`}.`,
+    sub: 'Worked out from the game\'s fight and reward rules with your current stats. Steps in order:' });
+
+  // Step 1: the tool.
+  let step = 1;
+  if (!unlocked && t) {
+    const gapLog = t.haveLog >= t.costLog ? -Infinity : t.costLog + Math.log10(1 - Math.pow(10, t.haveLog - t.costLog));
+    if (gapLog === -Infinity) {
+      items.push({ kind: 'do', text: `${step++}. Buy the Artist tool now (${fmtLog(t.haveLog)} of ${fmtLog(t.costLog)} ${t.cur}).`, sub: 'The unlock stays through Redraws.' });
+    } else {
+      // With the best brush you own for this currency's rewards on (rewardLog counts the equipped one).
+      const key = `reward:${t.cur}`;
+      const bb = bestBrushFor(usableBrushes(ctx), key);
+      const onNow = Number(ctx.equippedEffects[key]) || 1;
+      const brushAdj = bb && bb.value > onNow ? Math.log10(bb.value / onNow) : 0;
+      const per = (p) => p.perLog + brushAdj;
+      // What each source pays in all, up to Max Victories (decay included).
+      const d = Number(ctx.fund.rewardDecay) || 1;
+      const restLog = (p) => per(p) + Math.log10(Math.max(1e-12, decaySum(ctx.maxVictories, d) - decaySum(p.wins, d)));
+      const sumLog = (list) => list.reduce((acc, p) => addLog(acc, restLog(p)), -Infinity);
+      const ready = need.payers.filter((p) => p.winRate >= 0.9).sort((a, b) => restLog(b) - restLog(a));
+      const later = need.payers.filter((p) => p.winRate < 0.9).sort((a, b) => restLog(b) - restLog(a));
+      const readyLog = sumLog(ready), allLog = sumLog(need.payers);
+      const vics = (p) => victoriesFor(ctx, per(p), gapLog, p.wins);
+      let verdict;
+      if (readyLog >= gapLog) {
+        const p = ready.find((x) => vics(x) !== Infinity) || ready[0];
+        verdict = vics(p) !== Infinity ? `Farm ${p.name}: ~${vics(p)} victories cover it.` : `Farm ${ready.slice(0, 3).map((x) => x.name).join(', ')}: together they cover it.`;
+      } else if (allLog >= gapLog) {
+        const p = later.find((x) => vics(x) !== Infinity);
+        verdict = p ? `What you can beat now pays ~${fmtLog(readyLog)}; beat ${p.name} and ~${vics(p)} of its victories cover it.` : `What you can beat now pays ~${fmtLog(readyLog)}; with the sketches you cannot beat yet it is ~${fmtLog(allLog)}, enough.`;
+      } else {
+        verdict = `Every ${t.cur} sketch here together pays ~${fmtLog(allLog)}, short of ${fmtLog(gapLog)}: each victory has to pay more, or the rest must come from outside battles.`;
+      }
+      const brushLine = brushAdj > 0 ? ` These amounts assume you equip your best ${t.cur} reward brush (×${fmt(bb.value)}${onNow > 1 ? `; ×${fmt(onNow)} is on now` : '; none is on now'}): do that before farming.` : '';
+      items.push({ kind: 'do', text: `${step++}. Get ${fmtLog(gapLog)} more ${t.cur} for the Artist tool (have ${fmtLog(t.haveLog)} of ${fmtLog(t.costLog)}).`,
+        sub: `${verdict}${brushLine} Spend no ${t.cur} until you buy it; the unlock survives a Redraw, the currency does not.` });
+      for (const p of ready.slice(0, 2)) {
+        items.push({ kind: 'farm', text: `${p.name}${p.hidden ? ' (hidden: unhide it)' : ''}: wins ${Math.round(p.winRate * 100)}%`,
+          sub: `~${fmtLog(per(p))} ${t.cur} a victory, ~${fmtLog(restLog(p))} to Max Victories (${p.wins}/${ctx.maxVictories} now).` });
+      }
+      for (const p of later.slice(0, 2)) {
+        items.push({ kind: 'locked', text: `${p.name}: pays ~${fmtLog(per(p))} ${t.cur} a victory, you win ${Math.round(p.winRate * 100)}%`,
+          sub: `~${fmtLog(restLog(p))} to Max Victories. ${p.need ? `Needs ${multText(p.need)} to win 90%: ${etaText(p.need)}.` : 'Even ATK ×10000 is not enough: it needs a specific counter.'}` });
+      }
+      // The reward exponent skill: +0.01 a level raises every victory's pay by 10^(0.01 × base).
+      const best = [...need.payers].sort((a, b) => restLog(b) - restLog(a))[0];
+      const resSkill = (ctx.data.skills || []).find((k) => k.name === `${t.cur} Resonance`);
+      const rs = resSkill && skillState(ctx, resSkill.id);
+      if (best && rs && !rs.maxed && !rs.locked && restLog(best) < gapLog) {
+        const sk = ctx.info.get(best.id);
+        const r = (sk.rewards || []).find((x) => x.currency === t.cur);
+        const k = curKey(t.cur);
+        const baseLog = Math.log10(r.amount) + Math.log10(Math.max(1, 1 + num(ctx.fund[`${k}RewardMultiplier`]) / 100)) + Math.log10(Math.max(1, Number(ctx.fund.featMedalMultiplier) || 1));
+        const step1 = 0.01 * baseLog;
+        const n = Math.ceil((gapLog - restLog(best)) / step1);
+        const left = resSkill.maxLevel > 0 ? resSkill.maxLevel - rs.level : Infinity;
+        if (step1 > 0 && n <= left) {
+          const m = resSkill.costMultLog10;
+          const costLog = rs.costLog + (n - 1) * m + (m > 0 ? Math.log10((1 - Math.pow(10, -m * n)) / (1 - Math.pow(10, -m))) : Math.log10(n));
+          items.push({ kind: 'tip', text: `${resSkill.name} (lv ${rs.level}/${resSkill.maxLevel}): ×${Math.pow(10, step1).toFixed(2)} a level on ${best.name}'s ${t.cur}`,
+            sub: `${n} more level${n === 1 ? '' : 's'} (~${fmtLog(costLog)} QE; you have ${fmtLog(ctx.quintessenceLog)}${costLog > ctx.quintessenceLog ? ', not affordable yet' : ''}) let ${best.name} alone pay for the tool.` });
+        }
+      }
+      const gen = (ctx.data.tools || []).find((x) => x.type === 'GENERATOR' && x.unlockKey === `${curKey(t.cur)}GeneratorUnlocked`);
+      if (gen && !ctx.state[gen.unlockKey] && readyLog < gapLog) {
+        const have = lg((ctx.state.currencies || {})[gen.currency]);
+        items.push({ kind: 'tip', text: `${t.cur} generator tool: ${fmtLog(gen.costLog10)} ${gen.currency} (you have ${fmtLog(have)})`,
+          sub: `Makes 0.01%/s of the ${t.cur} you have won in battle this Redraw.` });
+      }
+    }
+  }
+  // Step 2: the Artist fight.
+  if (need.artist) {
+    const a = need.artist;
+    const pct = Math.round(a.now.winRate * 100);
+    const why = blockers(ctx, { id: '__artist', stats: a.stats }, a.stats);
+    if (a.now.winRate >= 0.9) {
+      items.push({ kind: 'ok', text: `${step++}. The Artist: you would win ${pct}% now${need.homeLevel ? ` (difficulty ${need.homeLevel})` : ''}.`, sub: `Fight lasts ~${fmtSecs(a.now.ttk)}.` });
+    } else {
+      items.push({ kind: 'locked', text: `${step++}. The Artist: you win ${pct}% now; ${a.need ? `${multText(a.need)} wins ${Math.round(a.need.winRate * 100)}%` : 'even ATK ×10000 is not enough'}.`,
+        sub: `${a.need ? `Time to those stats: ${etaText(a.need)}. ` : ''}${why.length ? `What beats you: ${why.slice(0, 3).join('; ')}.` : `You last ~${fmtSecs(a.now.ttd)}.`}` });
+    }
+  }
+  // The bottleneck: the hardest stat target in the chain.
+  const targets = [...need.payers.filter((p) => p.need).slice(0, 1).map((p) => ({ what: p.name, n: p.need })), ...(need.artist && need.artist.need ? [{ what: 'the Artist', n: need.artist.need }] : [])];
+  if (targets.length) {
+    const hard = targets.sort((x, y) => y.n.cost - x.n.cost)[0];
+    items.push({ kind: 'focus', text: `Bottleneck: ${multText(hard.n)} (for ${hard.what}).`,
+      sub: `Everything else follows from that. Grow ATK and HP: Shop upgrades and Skills below, sketches that give ATK or HP, Meditation and Glossary. ${etaText(hard.n).replace(/^./, (c) => c.toUpperCase())}.` });
+  }
+  return items;
+}
+
+// Win chance against one sketch from a save, without the rest of the analysis (for the fight
+// log, which asks after every save write). Returns { winRate, unknown } or null.
+function predictWin(state, data, id) {
+  const s = (data.sketchInfo || []).find((x) => x.id === id);
+  if (!s) return null;
+  setStatDefs(data.statTable);
+  const universe = (data.universes || []).find((u) => u.id === (state.multiverse || {}).currentUniverseId) || null;
+  const r = estimateFight(combatPlayer(state), s, universe, Number((state.fundamentals || {}).timeAcceleration) || 1);
+  return { winRate: r.winRate, unknown: r.unknown };
+}
+
+// Real fight results next to the predicted odds (the fight log in main.js / fights.js).
+function predictionCheck(ctx) {
+  const entries = ctx.fightLog || [];
+  const uid = ctx.universe ? ctx.universe.id : null;
+  const sum = summarizeFights(entries, uid);
+  if (!sum.fights) {
+    return [{ kind: 'note', text: 'Recording your fights. Each result is put next to the odds the helper gave before the fight.',
+      sub: 'Leave the helper running while you play; results show here after a few fights.' }];
+  }
+  const name = (id) => (ctx.info.get(id) || {}).name || pretty(id);
+  const pct = (x) => `${Math.round(x * 100)}%`;
+  const items = [];
+  const gap = (sum.actualWins - sum.expectedWins) / sum.fights;
+  items.push({ kind: Math.abs(gap) <= 0.05 ? 'ok' : 'warn',
+    text: `${sum.fights} fights checked here: ${Math.round(sum.actualWins)} won, ${Math.round(sum.expectedWins)} predicted`,
+    sub: Math.abs(gap) <= 0.05 ? 'The odds have matched your real fights.' : `Overall the odds were ${gap < 0 ? 'too hopeful' : 'too gloomy'} by ${pct(Math.abs(gap))} a fight. The sketches below are the ones off.` });
+  for (const r of sum.rows.filter((x) => x.off).slice(0, 8)) {
+    items.push({ kind: 'warn', text: `${name(r.id)}: said ${pct(r.predicted)}, you won ${r.wins} of ${r.fights}`,
+      sub: `The simulator is missing something in this fight${r.unknown.length ? ` (it does not know ${r.unknown.map(camelWords).join(', ')})` : ''}. Tell Claude the sketch name.` });
+  }
+  const good = sum.rows.filter((x) => !x.off && x.fights >= 3 && x.predicted !== null);
+  if (good.length) items.push({ kind: 'note', text: `Matching: ${good.slice(0, 10).map((r) => `${name(r.id)} (${pct(r.predicted)} said, ${r.wins}/${r.fights} won)`).join(', ')}${good.length > 10 ? `, +${good.length - 10} more` : ''}.` });
+  items.push({ kind: 'note', text: 'Wins are counted from the victory counter, so a lopsided win with Overkill can count as more than one fight.' });
+  return items;
+}
+
 // Win chance (0–1) against each of `ids`, hidden sketches included, for the Redraw tab.
 function winChances(state, data, ids) {
   const ctx = buildContext(state, data, Date.now(), []);
@@ -2260,4 +2572,4 @@ function winChances(state, data, ids) {
   return out;
 }
 
-module.exports = { analyze, codeAlerts, featAlerts, estimateFight, averageHitEstimate, winChances, softcapTier, fmtLog, lg };
+module.exports = { analyze, codeAlerts, featAlerts, estimateFight, averageHitEstimate, winChances, predictWin, softcapTier, fmtLog, lg };

@@ -201,8 +201,27 @@ function extractSecretCodes(storeSrc, log) {
 
 // Archive skills, Shop stat upgrades and Multiverse universes from the skill-tree module.
 // Each part is optional: if the game changes its layout, the rest of the helper still works.
+// The Artist's stats as plain numbers, keeping immunity lists and the vulnerability pair.
+function artistStats(st) {
+  if (!st || typeof st !== 'object') return null;
+  const out = {};
+  for (const [k, v] of Object.entries(st)) {
+    if (v instanceof Num) { const n = v.toNumber(); if (Number.isFinite(n)) out[k] = n; } else if (typeof v === 'number' && Number.isFinite(v)) out[k] = v;
+    else if (Array.isArray(v)) out[k] = v.map((x) => (x instanceof Num ? x.toNumber() : x));
+  }
+  return Object.keys(out).length ? out : null;
+}
+
 function extractProgression(src, log) {
-  const out = { skills: [], shopUpgrades: [], universes: [] };
+  const out = { skills: [], shopUpgrades: [], universes: [], tools: [] };
+  // Tools (Tools tab): one-off unlocks bought with a currency, e.g. generators.
+  {
+    const re = /\{id:"([A-Z0-9_]+)",name:"TOOL_[A-Z0-9_]+_NAME",type:"(\w+)",cost:new [\w$]+\(([^)]+)\),currency:"([\w ]+)"[^{}]*?unlockKey:"(\w+)"/g;
+    for (const m of src.matchAll(re)) {
+      out.tools.push({ id: m[1], type: m[2], costLog10: log10Of(new Num(m[3].replace(/"/g, ''))), currency: m[4], unlockKey: m[5] });
+    }
+    if (!out.tools.length) log.push('Tool list not read: pattern not found');
+  }
   try {
     const text = findArrayText(src, /[\w$]+=\[\{id:"root",/);
     if (!text) throw new Error('skill list not found');
@@ -267,6 +286,9 @@ function extractProgression(src, log) {
       preservedSkills: (u.firstClear && Array.isArray(u.firstClear.preservedSkills)) ? u.firstClear.preservedSkills.filter((p) => typeof p === 'string') : [],
       firstClearEffects: numbers(u.firstClear && u.firstClear.effects),
       repeatBase: numbers(u.repeatBase && u.repeatBase.effects),
+      // The Artist's fight stats here. Not scaled by the universe multipliers; in standard mode
+      // they grow with the Home Artist difficulty level (see artistAt in combat.js).
+      artistStats: artistStats(u.artistStats),
     }));
   } catch (err) { log.push(`Universe list not read: ${err.message}`); }
   return out;
@@ -407,7 +429,7 @@ function formatPlain(v) {
 // ---------- main ----------
 
 // Bump when the shape of sketches.json changes, so the app re-extracts.
-const DATA_VERSION = 12;
+const DATA_VERSION = 15;
 const QUESTION_TYPES = ['rarity', 'name', 'flavor', 'stat', 'artist', 'hp', 'attack'];
 
 const RARITIES = ['scrap', 'rough', 'framed', 'opus', 'masterpiece'];
@@ -513,6 +535,11 @@ function extract(gameDir = DEFAULT_GAME_DIR, outDir = DEFAULT_OUT_DIR) {
   // for the "what to fight" panel. Thresholds are stored as powers of ten because the
   // later ones are too large for ordinary numbers.
   const finite = (v) => { const x = new Num(v).toNumber(); return Number.isFinite(x) ? x : null; };
+  // The game's stat table: base value, categories (which universe multiplier scales an enemy's
+  // stat) and whether it is decay-immune (never scaled by category). Used by the fight simulator.
+  const statTable = Object.values(statDefs)
+    .filter((d) => d && typeof d.key === 'string' && Array.isArray(d.categories) && d.baseValue !== undefined && d.baseValue !== null)
+    .map((d) => ({ key: d.key, base: finite(d.baseValue), cats: d.categories.slice(), decayImmune: !!d.isDecayImmune }));
   const sketchInfo = sketches.filter((s) => RARITIES.includes(s.rarity)).map((s) => ({
     id: s.id,
     name: t(`SKETCH_${idKey(s)}_NAME`, s.name),
@@ -549,6 +576,7 @@ function extract(gameDir = DEFAULT_GAME_DIR, outDir = DEFAULT_OUT_DIR) {
     currencyOrder,
     milestonesLog10,
     sketchInfo,
+    statTable,
     ...progression,
     ...featData,
     secretCodes,

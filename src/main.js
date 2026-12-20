@@ -2,7 +2,8 @@ const { app, BrowserWindow, desktopCapturer, ipcMain, screen } = require('electr
 const fs = require('fs');
 const path = require('path');
 const { loadData } = require('./refs');
-const { analyze, codeAlerts, featAlerts, winChances, lg } = require('./strategy');
+const { analyze, codeAlerts, featAlerts, winChances, predictWin, lg } = require('./strategy');
+const { createFightTracker } = require('./fights');
 const { redrawList, firstWinRemovals } = require('./redraw');
 const { autoUpdater } = require('electron-updater');
 
@@ -149,7 +150,9 @@ function recordPending(state) {
     const col = ((state.multiverse || {}).collectibles) || {};
     pendingHistory.push({ t: now, redrawCount: Number(state.redrawCount) || 0, pendingLog: lg(state.pendingQuintessence),
       victories: Number(state.redrawVictories) || 0, earned, concepts, brushKey: [...(col.equipped || [])].sort().join('|'),
-      skips: Number(state.timeSkipCharges) || 0 });
+      skips: Number(state.timeSkipCharges) || 0,
+      // ATK and HP, for how fast your stats grow (the Beat this universe plan).
+      atkLog: lg((state.playerStats || {}).attack), hpLog: lg((state.playerStats || {}).maxHp) });
     saveHistory();
   }
   while (pendingHistory.length && now - pendingHistory[0].t > 40 * 60000) pendingHistory.shift();
@@ -171,13 +174,34 @@ function recordDeaths(state, now) {
   while (deathLog.length && now - deathLog[0].t > 30 * 60000) deathLog.shift();
 }
 
+// Fight results next to the predicted odds (see fights.js). Watched in the background, every
+// save write, whichever tab is open; only read, never written to the save.
+let fightTracker = null;
+let fightWatchMtime = -1;
+function watchFights() {
+  if (!strategyData) return;
+  if (!fightTracker) {
+    fightTracker = createFightTracker({
+      file: path.join(app.getPath('userData'), 'fight-log.json'),
+      predict: (state, id) => predictWin(state, strategyData, id),
+    });
+  }
+  try {
+    const save = newestSave();
+    if (!save || save.mtime === fightWatchMtime) return;
+    const state = JSON.parse(Buffer.from(fs.readFileSync(save.file, 'utf8'), 'base64').toString('utf8')).state;
+    fightWatchMtime = save.mtime;
+    if (fightTracker.observe(state, save.mtime).length) fightTracker.flush();
+  } catch { /* caught mid-write: next time */ }
+}
+
 ipcMain.handle('strategy', (_e, opts) => {
   if (!strategyData) return { ok: false, error: 'Loading the game data…' };
   try {
     const state = readSaveState();
     if (!state) return lastStrategy || { ok: false, error: 'No Rejected Draft save found yet.' };
     recordPending(state);
-    lastStrategy = { ok: true, ...analyze(state, strategyData, Date.now(), pendingHistory, { deaths: deathLog, reset: (opts && opts.reset) || null }), readAt: Date.now(), saveAgeMs };
+    lastStrategy = { ok: true, ...analyze(state, strategyData, Date.now(), pendingHistory, { deaths: deathLog, reset: (opts && opts.reset) || null, fightLog: fightTracker ? fightTracker.entries() : [] }), readAt: Date.now(), saveAgeMs };
     return lastStrategy;
   } catch (err) {
     // A save caught mid-write: keep showing the last good reading.
@@ -327,5 +351,5 @@ ipcMain.on('check-update', () => checkForUpdate());
 ipcMain.on('install-update', () => { if (updateState.state === 'ready') autoUpdater.quitAndInstall(true, true); });
 
 app.setAppUserModelId('com.rcjuicebox.correcteddraft'); // matches the installer's shortcuts (taskbar grouping)
-app.whenReady().then(() => { migrateOldSettings(); loadHistory(); createWindow(); });
+app.whenReady().then(() => { migrateOldSettings(); loadHistory(); createWindow(); setInterval(watchFights, 3000); });
 app.on('window-all-closed', () => app.quit());
