@@ -193,7 +193,7 @@ function killPlan(state, data, inputs) {
   return {
     steps, holds, later: later.map((l) => ({ ...l, atRisk: rarityThreat(l, steps) })), junkCount: junk.length,
     changes, maxPriority, tool: tool ? { cur: tool.cur, brush: tool.brush } : null, softcap: inputs.softcap || null,
-    unbeaten: unbeaten.length, measuring: sim ? sim.left : 0, scored: sim ? 'artist' : 'stats',
+    unbeaten: unbeaten.length, measuring: sim ? sim.left : 0, scored: sim ? 'artist' : 'stats', worth: WORTH,
   };
 }
 

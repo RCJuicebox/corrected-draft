@@ -2,7 +2,7 @@ const { app, BrowserWindow, desktopCapturer, ipcMain, screen } = require('electr
 const fs = require('fs');
 const path = require('path');
 const { loadData } = require('./refs');
-const { analyze, codeAlerts, featAlerts, predictWin, killPlanInputs, lg } = require('./strategy');
+const { analyze, codeAlerts, featAlerts, predictWin, killPlanInputs, lg, getArtistCache, setArtistCache } = require('./strategy');
 const { createFightTracker } = require('./fights');
 const { redrawList, firstWinRemovals } = require('./redraw');
 const { killPlan } = require('./killplan');
@@ -196,6 +196,20 @@ function watchFights() {
   } catch { /* caught mid-write: next time */ }
 }
 
+// The Beat tab's Artist simulations (one set per best run), so a restart doesn't redo them.
+const artistCacheFile = () => path.join(app.getPath('userData'), 'artist-scores.json');
+let artistCacheSaved = null;
+function loadArtistCache() {
+  try { setArtistCache(JSON.parse(fs.readFileSync(artistCacheFile(), 'utf8'))); artistCacheSaved = getArtistCache() && getArtistCache().value; } catch { /* none yet */ }
+}
+function saveArtistCache() {
+  const c = getArtistCache();
+  if (!c || c.value === artistCacheSaved) return;
+  artistCacheSaved = c.value;
+  const { worth, ...value } = c.value;
+  try { fs.writeFileSync(artistCacheFile(), JSON.stringify({ ...c, value })); } catch { /* next time */ }
+}
+
 ipcMain.handle('strategy', (_e, opts) => {
   if (!strategyData) return { ok: false, error: 'Loading the game data…' };
   try {
@@ -205,6 +219,7 @@ ipcMain.handle('strategy', (_e, opts) => {
     let killPlan = null;
     try { const rm = removalsFor(state); killPlan = rm && rm.plan; } catch { /* the Beat tab shows no kill plan this time */ }
     lastStrategy = { ok: true, ...analyze(state, strategyData, Date.now(), pendingHistory, { deaths: deathLog, reset: (opts && opts.reset) || null, fightLog: fightTracker ? fightTracker.entries() : [] }), killPlan, readAt: Date.now(), saveAgeMs };
+    saveArtistCache();
     return lastStrategy;
   } catch (err) {
     // A save caught mid-write: keep showing the last good reading.
@@ -355,5 +370,5 @@ ipcMain.on('check-update', () => checkForUpdate());
 ipcMain.on('install-update', () => { if (updateState.state === 'ready') autoUpdater.quitAndInstall(true, true); });
 
 app.setAppUserModelId('com.rcjuicebox.correcteddraft'); // matches the installer's shortcuts (taskbar grouping)
-app.whenReady().then(() => { migrateOldSettings(); loadHistory(); createWindow(); setInterval(watchFights, 3000); });
+app.whenReady().then(() => { migrateOldSettings(); loadHistory(); loadArtistCache(); createWindow(); setInterval(watchFights, 3000); });
 app.on('window-all-closed', () => app.quit());

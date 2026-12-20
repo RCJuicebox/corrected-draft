@@ -2683,6 +2683,13 @@ function universePlan(ctx) {
         items.push({ kind: 'tip', text: md.name ? `Before your tries: meditate on ${md.name}` : 'Before your tries: meditate for the stats below', measuring: md.unmeasured,
           sub: `Meditation can't raise ATK or HP; it buffs stats picked at random from the sketch you meditate on, and they last until you meditate again. At the target, a gold result on these helps most: ${statList}${md.unmeasured ? ` (still testing ${md.unmeasured} more stats)` : ''}.${md.name ? ` ${md.name} has ${md.pool.map(camelWords).join(', ')}${md.p >= 1 ? ', and you get all of them' : `; each has a ${Math.round(md.p * 100)}% chance to be picked`}.` : ' No sketch in this run offers them.'}` });
       }
+      const sw = statWorth(ctx);
+      if (sw && sw.done.length >= 6) {
+        const good = sw.done.filter(([, g]) => g >= 0.05).slice(0, 8);
+        const none = sw.done.filter(([, g]) => g < 0.02).map(([k]) => statWord(k));
+        items.push({ kind: 'note', text: `What helps against this Artist: ${good.slice(0, 4).map(([k]) => statWord(k)).join(', ') || 'ATK and HP'}`,
+          sub: `Each +10 points of a chance stat, at your best run's stats with ATK ×${sw.retry.atk}${sw.retry.hp > 1 ? ` and HP ×${sw.retry.hp}` : ''} (${Math.round(sw.base * 100)}% a try): ${good.map(([k, g]) => `${statWord(k)} +${Math.round(g * 100)}`).join(', ')}.${none.length ? ` Next to nothing: ${none.slice(0, 16).join(', ')}.${['Plague', 'Burn', 'Bleed', 'Freeze'].some((w) => none.includes(w)) ? ' Plague, Burn and Bleed do flat damage, tiny next to the Artist\'s HP; Freeze only cuts Regen (and does flat damage against none), and the Artist has no Regen.' : ''}` : ''} Every reward is scored with these rules already; this is the summary.${sw.left ? ` Still testing ${sw.left} stats.` : ''}` });
+      }
     }
   }
   // The bottleneck: the hardest stat target in the chain.
@@ -2835,6 +2842,13 @@ function rollable(ctx, rarity) {
 // the Artist tool, with your win chance and its worth for a run. Memoized per stat level.
 let beatMemo = { key: null, value: null };
 let valueMemo = { key: null, value: null };
+let valueDone = null; // the last fully measured set, used while a new one is measured
+// Kept on disk by main.js, so a restart uses the last set at once instead of the stat-share guess.
+const CACHE_VERSION = 1;
+function getArtistCache() { return valueDone ? { version: CACHE_VERSION, universe: valueDone.universe, value: valueDone.value } : null; }
+function setArtistCache(c) {
+  if (c && c.version === CACHE_VERSION && c.universe && c.value && c.value.pts) valueDone = { universe: c.universe, value: { ...c.value, worth: null } };
+}
 const FALLBACK_W = { attack: 1, maxHp: 0.6, armor: 0.3 }; // used when there is no Artist fight to measure against
 const MEASURE_MS = 1000; // simulation time per reading (all sections together); the rest waits for the next one
 
@@ -2915,6 +2929,7 @@ function artistValues(ctx, rows, eff) {
     done++;
   }
   v.left = todo.length - done;
+  if (!v.left) valueDone = { universe: u.id, value: v };
   return v;
 }
 
@@ -2931,17 +2946,40 @@ function planStats(ctx) {
   return P;
 }
 
+// What +10 points of each chance-type stat is worth at the Artist fight target (the same target and
+// stats as artistValues), for the Beat tab's summary. 1,000 fights each, a little per reading.
+const PERCENT_STATS = new Set(['dodge', 'lifesteal', 'counter', 'parry', 'glancingBlow', 'absorb', 'opacity', 'accuracy', 'surrealism', 'isolation', 'varnish']);
+function statWorth(ctx) {
+  // Measured only once the sketch scores are done (they matter more), from the finished set.
+  const v = valueDone && ctx.universe && valueDone.universe === ctx.universe.id ? valueDone.value : null;
+  if (!v) return null;
+  if (!v.worth) {
+    const keys = new Set();
+    for (const x of ctx.data.sketchInfo || []) if (rollable(ctx, x.rarity)) for (const r of x.statRewards || []) if (/Chance$/.test(r.stat) || PERCENT_STATS.has(r.stat)) keys.add(r.stat);
+    v.worth = { todo: [...keys], gain: {}, base: longShot(v.P0, v.sk, ctx.universe, ctx.ta, { budgetMs: 1e9, maxRuns: 1000, raw: true }).winRate };
+  }
+  const W = v.worth;
+  if (ctx.measureUntil === undefined) ctx.measureUntil = Date.now() + MEASURE_MS;
+  for (const k of W.todo) {
+    if (k in W.gain) continue;
+    if (Date.now() > ctx.measureUntil) break;
+    W.gain[k] = longShot({ ...v.P0, [k]: (v.P0[k] || 0) + 10 }, v.sk, ctx.universe, ctx.ta, { budgetMs: 1e9, maxRuns: 1000, raw: true }).winRate - W.base;
+  }
+  const done = Object.entries(W.gain).sort((a, b) => b[1] - a[1]);
+  return { done, left: W.todo.length - done.length, base: W.base, retry: v.retry };
+}
+
 // How the picks were weighed, in a sentence.
-function weightsNote(W) {
-  if (!W) return 'Weighed by ATK, HP and Armor (no Artist fight to measure against yet), at your best run in this universe.';
-  return `Each is what a full run of its rewards adds to your chance against the Artist at ATK ×${W.retry.atk}${W.retry.hp > 1 ? ` and HP ×${W.retry.hp}` : ''} of your best run here (${Math.round(W.base * 100)}% a try without it).${W.left ? ` Still measuring ${W.left} sketches, so the picks may shift over the next readings.` : ''}`;
+function weightsNote(W, measuring = 0) {
+  if (!W) return measuring ? `Weighed by ATK, HP and Armor for now, at your best run in this universe: still simulating ${measuring} sketches against the Artist, and the picks switch to that once all are done.` : 'Weighed by ATK, HP and Armor (no Artist fight to measure against yet), at your best run in this universe.';
+  return `Each is what a full run of its rewards adds to your chance against the Artist at ATK ×${W.retry.atk}${W.retry.hp > 1 ? ` and HP ×${W.retry.hp}` : ''} of your best run here (${Math.round(W.base * 100)}% a try without it).${measuring ? ` Re-measuring for your new best run (${measuring} sketches); these picks hold until that is done.` : ''}`;
 }
 
 function beatCandidates(ctx) {
   const PP = planStats(ctx);
   const key = [ctx.universe && ctx.universe.id, ctx.redrawCount, (ctx.state.glossaryUnlocks || []).length,
     ctx.mv.currentUniverseArtistUnlocked ? 1 : 0, valueMemo.key, Math.round(lg(PP.attack) * 10), Math.round(lg(PP.maxHp) * 10)].join('|');
-  if (beatMemo.key === key && !(beatMemo.value.weights && beatMemo.value.weights.left)) return beatMemo.value;
+  if (beatMemo.key === key && !beatMemo.value.measuring) return beatMemo.value;
   const glossary = new Set(ctx.state.glossaryUnlocks || []);
   const gloss = Math.max(1, num(ctx.state.glossaryMultiplier));
   const statMult = num(((ctx.universe && ctx.universe.constraints) || {}).statRewardMultiplier) || 1;
@@ -2968,7 +3006,11 @@ function beatCandidates(ctx) {
   // Every stat counts by what it does against the Artist at the fight target; with no fight to
   // measure, ATK, HP and Armor by their share of what a run holds.
   ctx.guaranteedNow = new Set(asList(ctx.state.guaranteedSketchIds));
-  const W = artistValues(ctx, rows, eff);
+  // A half-measured set ranks measured sketches against unmeasured ones, and the picks jump
+  // around reading to reading; so a new set is used only once complete, the last one until then.
+  const fresh = artistValues(ctx, rows, eff);
+  const measuring = fresh ? fresh.left : 0;
+  const W = !fresh ? null : !fresh.left ? fresh : valueDone && valueDone.universe === ctx.universe.id ? valueDone.value : null;
   const pool = {};
   for (const r of rows) if (r.chance >= BEATABLE) for (const g of r.gains) pool[g.stat] = (pool[g.stat] || 0) + g.amount * eff;
   const scaleOf = (k) => (W && W.scale[k]) || Math.max(Math.abs(num(battle[k])), Math.abs(pool[k] || 0) * 0.5, 1);
@@ -2981,6 +3023,7 @@ function beatCandidates(ctx) {
     const measured = W && r.id in W.pts;
     r.measured = !!measured;
     r.statValue = measured ? Math.max(0, W.pts[r.id]) : W ? lin * 1e-6 : lin;
+    if (!W) r.gains.forEach((g) => { g.value = Math.abs(g.value); });
     r.winPts = measured ? W.pts[r.id] : null;
     // A new Glossary entry raises ATK and HP for good, by its share of the Glossary multiplier.
     if (r.isNew) r.glossValue = 2 * (GLOSS_VALUE[r.rarity] / gloss) * (W ? W.perAtkHp : FALLBACK_W.attack + FALLBACK_W.maxHp);
@@ -2998,7 +3041,7 @@ function beatCandidates(ctx) {
     const payers = list.filter((x) => (x.rewards || []).some((r) => r.currency === c && r.amount > 0)).slice(0, 12);
     if (payers.some((x) => estimateFight(PP, x, ctx.universe, ctx.ta).winRate >= BEATABLE)) payable.add(c);
   }
-  const value = { rows, eff, payable, weights: W };
+  const value = { rows, eff, payable, weights: W, measuring };
   beatMemo = { key, value };
   return value;
 }
@@ -3038,15 +3081,20 @@ function guaranteeable(ctx, id, chosen) {
 function beatEveryRun(ctx) {
   const u = ctx.universe;
   if (!u || ctx.mv.currentUniverseArtistDefeated) return [];
-  const { rows, payable, weights: W } = beatCandidates(ctx);
+  const { rows, payable, weights: W, measuring } = beatCandidates(ctx);
   const items = [];
   const sel = ctx.state.guaranteedSketchSelections || {};
   const chosenAll = new Set(Object.values(sel).flatMap((v) => (Array.isArray(v) ? v : [])));
   const paragonSlots = Math.max(1, num(ctx.fund.paragonSlots) || 3);
   // 1. Guaranteed slots, per rarity, for the next Redraw. Only sketches the game lets you pick.
+  // Not guessed from stat shares (they overrate Armor early in a run): they wait for the sims.
+  if (!W && measuring) {
+    items.push({ kind: 'meter', text: 'Guaranteed Roughs and Frames: working them out',
+      sub: `Simulating each sketch against the Artist (${measuring} left, about a second a reading). They apply from your next Redraw, so nothing is lost by waiting.` });
+  }
   const blocked = [];
   const guaranteePlan = [];
-  for (const [rar, label] of [['rough', 'Roughs'], ['framed', 'Frames']]) {
+  for (const [rar, label] of (!W && measuring ? [] : [['rough', 'Roughs'], ['framed', 'Frames']])) {
     const slots = num(ctx.fund[`${rar}Sketches`]);
     if (!slots || !rollable(ctx, rar)) continue;
     const pool = rows.filter((r) => r.rarity === rar && (r.chance >= BEATABLE || r.toolSource)).sort((a, b) => b.value - a.value);
@@ -3078,7 +3126,7 @@ function beatEveryRun(ctx) {
     const drop = cur.filter((id) => !want.has(id)).map((id) => sketchName(ctx, id));
     items.push({ kind: add.length ? 'do' : 'ok',
       text: add.length ? `Guaranteed ${label} (${slots}): add ${add.map((p) => p.name).join(', ')}` : `Guaranteed ${label} (${slots}): already right`,
-      sub: `${drop.length ? `Drop ${drop.join(', ')}. ` : ''}The ${slots}: ${[...picks.map(rowText), ...kept.map((id) => `${sketchName(ctx, id)} (keep: nothing better you can guarantee)`)].join('; ')}. ${weightsNote(W)} Only sketches beaten in this universe can be guaranteed; the picks apply from your next Redraw.` });
+      sub: `${drop.length ? `Drop ${drop.join(', ')}. ` : ''}The ${slots}: ${[...picks.map(rowText), ...kept.map((id) => `${sketchName(ctx, id)} (keep: nothing better you can guarantee)`)].join('; ')}. ${weightsNote(W, measuring)} Only sketches beaten in this universe can be guaranteed; the picks apply from your next Redraw.` });
   }
   // Worth guaranteeing but not allowed yet.
   const para = blocked.filter((r) => PARAGON_CHAIN.includes(r.id));
@@ -3258,7 +3306,7 @@ function killPlanInputs(state, data, history = []) {
   try {
     const bc = beatCandidates(ctx);
     if (bc.weights) {
-      values = { pts: {}, perAtkHp: bc.weights.perAtkHp, left: bc.weights.left };
+      values = { pts: {}, perAtkHp: bc.weights.perAtkHp, left: bc.measuring };
       for (const r of bc.rows) if (r.measured) values.pts[r.id] = Math.max(0, r.winPts);
     }
   } catch { /* kill plan uses its own values */ }
@@ -3290,4 +3338,4 @@ function softcapText(ctx, sc, tool) {
       + `Past it, a fresh run grows lifetime QE faster, because each tier halves QE gain. It is a floor: if your rate is still climbing it moves up. AFK or overnight, leave the run going.${skill}${ar}${hold}` };
 }
 
-module.exports = { analyze, codeAlerts, featAlerts, estimateFight, averageHitEstimate, winChances, predictWin, killPlanInputs, softcapTier, fmtLog, lg };
+module.exports = { getArtistCache, setArtistCache, analyze, codeAlerts, featAlerts, estimateFight, averageHitEstimate, winChances, predictWin, killPlanInputs, softcapTier, fmtLog, lg };

@@ -910,12 +910,13 @@ function planSketchRow(r, lead, note) {
   return row;
 }
 
-function removesNote(x, prefix = '→ removes ') {
+function removesNote(x, prefix = '→ removes ', worth = 0.03) {
   const n = el('span', 'sk-sub removes');
   if (!x) { n.append(`${prefix}nothing`); return n; }
-  n.append(prefix, el('b', x.value >= 0.03 ? 'hit' : '', x.name), ` (${x.rarity}${x.value < 0.03 ? ', junk' : ''})`);
+  n.append(prefix, el('b', x.value >= worth ? 'hit' : '', x.name), ` (${x.rarity}${x.value < worth ? ', junk' : ''})`);
   return n;
 }
+const pctOf = (c) => `${Math.round((c || 0) * 100)}%`;
 
 // In the Beat tab the Redraw line is part of "Every run", so it is left out here (withSoftcap false).
 function killPlanGroup(kp, id = 'redraw:killplan', withSoftcap = true) {
@@ -967,17 +968,27 @@ function killPlanGroup(kp, id = 'redraw:killplan', withSoftcap = true) {
 
   kp.steps.slice(0, 12).forEach((s, i) => {
     const note = s.kind === 'stone'
-      ? removesNote(s.removes, `Kill to see ${s.reveals} more sketch${s.reveals === 1 ? '' : 'es'} · removes `)
-      : removesNote(s.removes);
+      ? removesNote(s.removes, `Kill to see ${s.reveals} more sketch${s.reveals === 1 ? '' : 'es'} · removes `, kp.worth)
+      : removesNote(s.removes, undefined, kp.worth);
     list.append(planSketchRow(s, `${i + 1}. `, note));
   });
   if (kp.steps.length > 12) list.append(el('div', 'meta-line', `+${kp.steps.length - 12} more kills after these.`));
-  for (const h of kp.holds) list.append(planSketchRow(h, 'Wait: ', removesNote(h.removes, 'its first win would remove ')));
+  // Held back: worth having, but its first win now would remove something else worth having.
+  for (const h of kp.holds) {
+    const n = removesNote(h.removes, 'its first win now would remove ', kp.worth);
+    if (h.removes) {
+      const r = h.removes;
+      n.append(r.chance >= 0.9 ? `. Beat ${r.name} first (${pctOf(r.chance)}); then this one's first win lands elsewhere.`
+        : r.chance >= 0.01 ? `. Beat ${r.name} first once you win it 90% (${pctOf(r.chance)} now); a sketch with a win can't be removed.`
+          : `, which you can't beat yet. Hold this one until you can, or take the loss if ${r.name} stays out of reach.`);
+    }
+    list.append(planSketchRow(h, 'Wait: ', n));
+  }
   for (const l of kp.later.slice(0, 6)) {
     const n = el('span', 'sk-sub');
     n.append(l.toolSource
       ? `Later: one win pays for the Artist tool. Leave it fought last${kp.tool && kp.tool.brush ? ` and wear your ${kp.tool.cur} reward ×${Number(kp.tool.brush.toPrecision(3))} brush when it is the only one left` : ''}.`
-      : `Later: worth having, not winnable yet${l.atRisk ? '; a planned kill could still remove it' : ''}.`);
+      : `Later: worth having; ${(l.chance || 0) >= 0.01 ? `you win ${pctOf(l.chance)} now, and the plan takes it at 90%` : 'not winnable yet'}${l.atRisk ? '; a planned kill could still remove it' : ''}.`);
     list.append(planSketchRow(l, '', n));
   }
   if (!kp.steps.length && !kp.later.length && !kp.holds.length) list.append(el('div', 'sketch-row none', 'Nothing left worth a first win this Redraw'));
