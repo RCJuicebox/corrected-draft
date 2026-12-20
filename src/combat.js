@@ -320,7 +320,12 @@ function fight(P, E, ta, R, maxSec, caps = {}, trace = null) {
       else if (r < 0.75) A.st.HotPotato = pot * 2;
       else if (r < 0.78) A.st.HotPotato = pot * 3;
       else if (r < 0.8) A.st.HotPotato = pot * 4;
-      else if (r < 0.95) { delete A.st.HotPotato; A.hp -= pot * vx(a, 'hotPotatoChance'); }
+      else if (r < 0.95) {
+        delete A.st.HotPotato;
+        if (A === e) tallyMark('Backfire');
+        A.hp -= pot * vx(a, 'hotPotatoChance');
+        if (A === e) tallyMark('HotPotato');
+      }
       else { delete A.st.HotPotato; pass = true; }
     }
     const defHpBefore = D.hp;
@@ -496,25 +501,38 @@ function fight(P, E, ta, R, maxSec, caps = {}, trace = null) {
   };
 
   // `$c`: damage over time, energy waves and inspiration, once a second.
+  // Damage to the enemy by source, for "how you win" (only what the enemy loses, not healing).
+  const log = [];
+  const tally = (src, before) => { const d = before - e.hp; if (d > 0) log.push([now, src, d]); };
+  let mark = 0; // the enemy's HP when the current event started (or since the last tally)
+  const tallyMark = (src) => { tally(src, mark); mark = e.hp; };
   const statusTick = () => {
     const live = p.hp > 0 && e.hp > 0;
     if (live && [p, e].some((X) => X.st.Wound > 0 || X.st.Paralysis > 0 || X.st.Electrocute > 100 || X.st.Slow >= 200 || g(X.s, 'diseaseSpreadChance') > 0)) convert();
     const hurt = (X, n) => { if (n > 0) { X.hp -= n; varnish(X); } };
     if ((p.st.Burn || 0) > 0 && p.hp > 0) hurt(p, g(E, 'burnDamage', 1) * p.st.Burn);
+    let h0 = e.hp;
     if ((e.st.Burn || 0) > 0 && e.hp > 0) hurt(e, g(P, 'burnDamage', 1) * e.st.Burn * vx(E, 'burnChance'));
+    tally('Burn', h0);
     for (const X of [p, e]) {
       const pl = X.st.Plague || 0;
       if (pl > 0 && X.hp > 0) {
+        h0 = e.hp;
         hurt(X, pl);
+        tally('Plague', h0);
         const gr = pl * 0.1 * Math.max(0, 1 - g(X.s, 'isolation') / 100);
         const n = Math.floor(gr) + (chance(gr % 1) ? 1 : 0);
         if (n > 0) X.st.Plague = pl + n;
       }
     }
     if ((p.st.Poison || 0) > 0 && p.hp > 0) hurt(p, p.max * 0.001 * p.st.Poison);
+    h0 = e.hp;
     if ((e.st.Poison || 0) > 0 && e.hp > 0) hurt(e, e.max * 0.001 * e.st.Poison * vx(E, 'poisonChance'));
+    tally('Poison', h0);
+    h0 = e.hp;
     if ((p.st.BlackFlame || 0) > 0 && p.hp > 0) hurt(p, p.hp * 0.01 * p.st.BlackFlame);
     if ((e.st.BlackFlame || 0) > 0 && e.hp > 0) hurt(e, e.hp * 0.01 * e.st.BlackFlame * vx(E, 'blackFlameChance'));
+    tally('BlackFlame', h0);
     // Energy Wave: each tick spends a tenth of the stacks for that many hits of plain attack,
     // raised by Inspiration. It skips dodge, block, armor and the rest.
     const wave = (X, O, mult) => {
@@ -525,7 +543,9 @@ function fight(P, E, ta, R, maxSec, caps = {}, trace = null) {
       X.st.EnergyWave = n - used;
       if (X.st.EnergyWave <= 0) delete X.st.EnergyWave;
     };
+    h0 = e.hp;
     wave(p, e, vx(E, 'energyWaveChance'));
+    tally('EnergyWave', h0);
     wave(e, p, 1);
     for (const X of [p, e]) {
       const ic = g(X.s, 'inspirationChance');
@@ -538,9 +558,11 @@ function fight(P, E, ta, R, maxSec, caps = {}, trace = null) {
     for (const X of [p, e]) {
       const ir = X.st.Irradiate || 0;
       if (!(ir > 0) || !(X.hp > 0)) continue;
+      h0 = e.hp;
       const dmg = X === e && Array.isArray(E.vulnerability) && E.vulnerability[0] === 'irradiateChance' ? ir * vx(E, 'irradiateChance') : Math.sqrt(ir);
       X.hp = Math.max(0, X.hp - dmg);
       varnish(X);
+      tally('Irradiate', h0);
       const gr = ir * 0.15 * Math.max(0, 1 - g(X.s, 'isolation') / 100);
       const n = Math.floor(gr) + (chance(gr % 1) ? 1 : 0);
       if (n > 0) X.st.Irradiate = ir + n;
@@ -574,23 +596,28 @@ function fight(P, E, ta, R, maxSec, caps = {}, trace = null) {
     if (t > limit) return { win: false, t: Infinity };
     now = t;
     let ev;
+    mark = e.hp;
     if (pe === t) {
       const c = pending.splice(pi, 1)[0];
       attack(c.who, other(c.who), c.base);
       ev = c.who === p ? 'player counter' : 'enemy counter';
+      tallyMark(c.who === p ? 'Hits' : 'Backfire');
     } else if (pNext === t) {
       ev = 'player attack';
       delete p.st.BananaSlip;
       if (attack(p, e, g(P, 'attack'))) pending.push({ t: t + 200 / ta, who: e, base: g(E, 'attack') });
       p.last = t;
+      tallyMark('Hits');
     } else if (eNext === t) {
       ev = 'enemy attack';
       delete e.st.BananaSlip;
       if (attack(e, p, g(E, 'attack'))) pending.push({ t: t + 200 / ta, who: p, base: g(P, 'attack') });
       e.last = t;
+      tallyMark('Backfire');
     } else if (rNext === t) {
       ev = 'regen';
       regenTick();
+      tallyMark('Freeze');
       regenAt = t;
     } else {
       ev = 'status';
@@ -598,7 +625,12 @@ function fight(P, E, ta, R, maxSec, caps = {}, trace = null) {
       statusAt = t;
     }
     if (trace) trace(now / 1000, ev, { hp: p.hp, st: { ...p.st } }, { hp: e.hp, st: { ...e.st } });
-    if (e.hp <= 0) return { win: true, t: now / 1000 };
+    if (e.hp <= 0) {
+      // What did the damage in the last 10 seconds: the source that finished the fight.
+      const by = {};
+      for (let i = log.length - 1; i >= 0 && log[i][0] >= now - 10000; i--) by[log[i][1]] = (by[log[i][1]] || 0) + log[i][2];
+      return { win: true, t: now / 1000, by };
+    }
     if (p.hp <= 0) return { win: false, t: now / 1000 };
   }
 }
@@ -617,16 +649,59 @@ function simulate(P, sketch, universe, ta, { runs = 120, maxSec = 600, caps = nu
   for (const ch of sketch.id) seed = Math.imul(seed ^ ch.charCodeAt(0), 16777619);
   const R = rng(seed);
   let wins = 0, winT = 0, lossT = 0, losses = 0;
+  const finisher = {}, winTimes = [];
   for (let i = 0; i < runs; i++) {
     const r = fight(P, E, ta, R, maxSec, capsUsed);
-    if (r.win) { wins++; winT += r.t; } else if (r.t !== Infinity) { losses++; lossT += r.t; }
-    // Stop early when the answer is already clear.
+    if (r.win) {
+      wins++; winT += r.t; winTimes.push(r.t);
+      const top = Object.entries(r.by || {}).sort((a, b) => b[1] - a[1])[0];
+      if (top) finisher[top[0]] = (finisher[top[0]] || 0) + 1;
+    } else if (r.t !== Infinity) { losses++; lossT += r.t; }
+    // Stop early when the answer is already clear. 0 of 30 can still hide a rare win: `longShot`
+    // looks for those where it matters.
     if (i === 29 && (wins === 0 || wins === 30)) { runs = 30; break; }
   }
   const unknown = unmodeledStats(P, E);
-  const res = { winRate: wins / runs, ttk: wins ? winT / wins : Infinity, ttd: losses ? lossT / losses : Infinity, timeouts: runs - wins - losses, unknown };
+  winTimes.sort((a, b) => a - b);
+  // How the wins happen: the main source of damage at the end, as a share of wins.
+  const winBy = Object.entries(finisher).map(([src, n]) => ({ src, share: n / wins })).sort((a, b) => b.share - a.share);
+  const res = { winRate: wins / runs, winBy, winMedian: wins ? winTimes[Math.floor(wins / 2)] : Infinity,
+    winFast: wins ? winTimes[Math.floor(wins * 0.1)] : Infinity, ttk: wins ? winT / wins : Infinity, ttd: losses ? lossT / losses : Infinity, timeouts: runs - wins - losses, unknown };
   if (cache.size > 2000) cache.clear();
   cache.set(key, res);
+  return res;
+}
+
+// Rare wins that the 30-fight early stop in `simulate` can't see (Mega Pan dies to Hot Potato
+// about 1 fight in 500): fights in batches until `budgetMs` runs out or `maxRuns` is reached.
+// Returns the win rate with how many fights it is based on, how the wins happen, and how long
+// a fight lasts on average (for "a win every ~N minutes on auto-retry").
+const longCache = new Map();
+function longShot(P, sketch, universe, ta, { budgetMs = 300, maxRuns = 6000, maxSec = 600, caps = null, raw = false } = {}) {
+  const capsUsed = caps || P._caps || {};
+  const key = `${sketch.id}|${universe ? universe.id : ''}|${ta}|${raw ? 1 : 0}|${JSON.stringify(sketch.stats)}|${JSON.stringify(capsUsed)}|${JSON.stringify(P)}`;
+  if (longCache.has(key)) return longCache.get(key);
+  const E = raw ? { ...(sketch.stats || {}) } : scaleEnemy(sketch.stats || {}, universe);
+  let seed = 2166136261;
+  for (const ch of `long:${sketch.id}`) seed = Math.imul(seed ^ ch.charCodeAt(0), 16777619);
+  const R = rng(seed);
+  const start = Date.now();
+  let runs = 0, wins = 0, time = 0, timeouts = 0;
+  const finisher = {};
+  while (runs < maxRuns && (runs < 30 || Date.now() - start < budgetMs)) {
+    const r = fight(P, E, ta, R, maxSec, capsUsed);
+    runs++;
+    if (r.t === Infinity) { timeouts++; time += maxSec; } else time += r.t;
+    if (r.win) {
+      wins++;
+      const top = Object.entries(r.by || {}).sort((a, b) => b[1] - a[1])[0];
+      if (top) finisher[top[0]] = (finisher[top[0]] || 0) + 1;
+    }
+  }
+  const winBy = Object.entries(finisher).map(([src, n]) => ({ src, share: n / wins })).sort((a, b) => b.share - a.share);
+  const res = { winRate: wins / runs, wins, runs, winBy, avgFight: time / runs, timeouts };
+  if (longCache.size > 500) longCache.clear();
+  longCache.set(key, res);
   return res;
 }
 
@@ -645,4 +720,4 @@ function artistAt(stats, level = 0) {
   return out;
 }
 
-module.exports = { simulate, scaleEnemy, setStatDefs, unmodeledStats, fight, rng, artistAt };
+module.exports = { simulate, longShot, scaleEnemy, setStatDefs, unmodeledStats, fight, rng, artistAt };

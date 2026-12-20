@@ -1,7 +1,9 @@
 // Fight outcomes next to the simulator's prediction, so wrong odds show up on their own.
 //
 // The save has no fight log, only counters, so each save write is compared with the one before:
-//   losses  the rise in redrawDeaths, put down to lastEnemyId (the sketch being fought)
+//   losses  the rise in redrawDeaths, put down to lastEnemyId (the sketch being fought). If that
+//           sketch also gained wins between the two saves, the last fight was a win and the
+//           loss came from an earlier fight against an unknown sketch: it is not logged.
 //   wins    the rise in a sketch's sketchRunVictories. One win can add several victories
 //           (extra victories per win, overkill), so wins = rise / (1 + extra victories per win),
 //           at least 1. Overkill only happens in lopsided fights, so close fights count right.
@@ -16,8 +18,13 @@ const MAX_GAP_MS = 120000; // a longer gap between saves means offline progress:
 function createFightTracker({ file, predict }) {
   let log = [];
   try { log = JSON.parse(fs.readFileSync(file, 'utf8')).filter((e) => e && e.id && (e.result === 'win' || e.result === 'loss')); } catch { /* none yet */ }
+  // Logs from before that rule: drop a loss logged at the same moment as a win on the same sketch.
+  const winAt = new Set(log.filter((e) => e.result === 'win').map((e) => `${e.id}|${e.t}`));
+  const cleaned = log.filter((e) => !(e.result === 'loss' && winAt.has(`${e.id}|${e.t}`)));
+  const dirtyOnLoad = cleaned.length !== log.length;
+  log = cleaned;
   let prev = null;
-  let dirty = false;
+  let dirty = dirtyOnLoad;
 
   const snap = (state, mtime) => ({
     state, mtime,
@@ -46,12 +53,14 @@ function createFightTracker({ file, predict }) {
       log.push(entry);
       added.push(entry);
     };
-    const dDeaths = cur.deaths - before.deaths;
-    if (dDeaths > 0 && cur.enemy) add(cur.enemy, 'loss', dDeaths);
+    const won = [];
     for (const [id, v] of Object.entries(cur.wins)) {
       const dv = (Number(v) || 0) - (Number(before.wins[id]) || 0);
-      if (dv > 0) add(id, 'win', Math.max(1, Math.round(dv / perWin)));
+      if (dv > 0) won.push([id, Math.max(1, Math.round(dv / perWin))]);
     }
+    const dDeaths = cur.deaths - before.deaths;
+    if (dDeaths > 0 && cur.enemy && !won.some(([id]) => id === cur.enemy)) add(cur.enemy, 'loss', dDeaths);
+    for (const [id, n] of won) add(id, 'win', n);
     if (added.length) {
       if (log.length > MAX_ENTRIES) log = log.slice(-MAX_ENTRIES);
       dirty = true;

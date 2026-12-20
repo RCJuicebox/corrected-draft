@@ -2,9 +2,10 @@ const { app, BrowserWindow, desktopCapturer, ipcMain, screen } = require('electr
 const fs = require('fs');
 const path = require('path');
 const { loadData } = require('./refs');
-const { analyze, codeAlerts, featAlerts, winChances, predictWin, lg } = require('./strategy');
+const { analyze, codeAlerts, featAlerts, predictWin, killPlanInputs, lg } = require('./strategy');
 const { createFightTracker } = require('./fights');
 const { redrawList, firstWinRemovals } = require('./redraw');
+const { killPlan } = require('./killplan');
 const { autoUpdater } = require('electron-updater');
 
 const GAME_WINDOW_TITLE = 'Rejected Draft';
@@ -213,17 +214,18 @@ ipcMain.handle('strategy', (_e, opts) => {
 // First-win removals for the Redraw tab (universes with that rule only). The win chances come
 // from the fight simulator, so they are worked out once per save write, not on every 2 s poll.
 let chanceCache = { mtime: -1, chances: {} };
+// Worked out once per save write: win chances for every unbeaten sketch and the kill plan.
 function removalsFor(state) {
   const base = firstWinRemovals(state, strategyData);
   if (!base) return null;
   if (chanceCache.mtime !== saveMtime) {
-    const ids = new Set();
-    for (const row of base.rows) { ids.add(row.id); if (row.removes) ids.add(row.removes.id); }
-    let chances = {};
-    try { chances = winChances(state, strategyData, [...ids]); } catch { /* shown without odds */ }
-    chanceCache = { mtime: saveMtime, chances };
+    let inputs = { chances: {}, tool: null };
+    try { inputs = killPlanInputs(state, strategyData, pendingHistory); } catch { /* shown without odds */ }
+    let plan = null;
+    try { plan = killPlan(state, strategyData, inputs); } catch { /* no plan this time */ }
+    chanceCache = { mtime: saveMtime, chances: inputs.chances, plan };
   }
-  return firstWinRemovals(state, strategyData, chanceCache.chances);
+  return { ...firstWinRemovals(state, strategyData, chanceCache.chances), plan: chanceCache.plan };
 }
 
 // The Rough-and-up sketches rolled in the current Redraw (see redraw.js). Polled every 2 s while

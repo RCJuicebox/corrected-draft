@@ -6,7 +6,7 @@
 // estimates: they ignore status effects and other rarer mechanics.
 
 const crypto = require('crypto');
-const { simulate, scaleEnemy, setStatDefs, artistAt } = require('./combat');
+const { simulate, longShot, scaleEnemy, setStatDefs, artistAt } = require('./combat');
 const { summarize: summarizeFights } = require('./fights');
 const { planBrushes } = require('./brushplan');
 const feats = require('./feats');
@@ -176,7 +176,8 @@ function estimateFight(P, enemy, universe, ta) {
   const r = simulate(P, enemy, universe, ta);
   let verdict = r.winRate >= 0.9 ? 'win' : r.winRate >= 0.35 ? 'close' : 'lose';
   if (verdict === 'win' && r.ttk > 180) verdict = 'slow';
-  return { verdict, ttk: r.ttk, ttd: r.ttd, winRate: r.winRate, timeouts: r.timeouts, vulnerable, unknown: r.unknown || [] };
+  return { verdict, ttk: r.ttk, ttd: r.ttd, winRate: r.winRate, timeouts: r.timeouts, vulnerable, unknown: r.unknown || [],
+    winBy: r.winBy || [], winMedian: r.winMedian };
 }
 
 // Your stats for the simulator, with the stack-cap bonuses (`ia` in the game) attached.
@@ -985,6 +986,33 @@ function weaknessHow(stat, x, E) {
   }
 }
 
+// What finishes the fights you win, from the simulator's damage tally over each win's last 10 s.
+const WIN_HOW = {
+  Hits: 'your hits',
+  Plague: 'Plague: its stacks grow 10% a tick with no cap, so it outgrows the healing in the end',
+  Burn: 'Burn', Poison: 'Poison', BlackFlame: 'Black Flame', Irradiate: 'Irradiate',
+  EnergyWave: 'Energy Wave, which skips dodge, block and armor',
+  Freeze: 'Freeze stacks over 100 turning its regen into damage',
+  HotPotato: 'Hot Potato blowing up on it (it rolls on each of its attacks: grow, pass back, or explode for stacks × its weakness)',
+  Backfire: 'its own attacks backfiring (Thorns, counters, Hypnotize)',
+};
+function howWin(r) {
+  const top = (r.winBy || [])[0];
+  if (!top) return '';
+  const slow = Number.isFinite(r.winMedian) && r.winMedian > 30;
+  if (top.src === 'Hits' && !slow) return '';
+  const what = WIN_HOW[top.src] || camelWords(top.src);
+  return `Wins come from ${what}${top.share < 0.8 ? ` (${Math.round(top.share * 100)}% of wins)` : ''}${slow ? `, typically ~${fmtSecs(r.winMedian)} in: survive that long` : ''}`;
+}
+// Odds too small for the normal 30-fight check: about 1 in N, with the time it takes on auto-retry.
+function longShotText(ctx, ls) {
+  if (!ls || !ls.wins) return '';
+  const n = Math.round(1 / ls.winRate);
+  const hours = ls.avgFight / ls.winRate / 3600;
+  const how = WIN_HOW[(ls.winBy[0] || {}).src] || 'luck';
+  return `Long shot: about 1 win in ${n.toLocaleString('en-US')} fights${ls.wins < 5 ? ` (rough: ${ls.wins} wins in ${ls.runs.toLocaleString('en-US')} simulated)` : ''}, through ${how}. A fight lasts ~${fmtSecs(ls.avgFight)}, so expect ~${fmtSecs(hours * 3600)} of auto-retry per win${ctx.state.autoRetryUnlocked ? '' : ' (needs the Auto Retry tool)'}`;
+}
+
 function fightPlan(ctx) {
   const { fights, target, maxVictories } = ctx;
   if (!fights.length) return [{ kind: 'note', text: 'No sketches left under Max Victories (or none visible in the save yet).' }];
@@ -1000,12 +1028,12 @@ function fightPlan(ctx) {
   const unsure = (f) => (f.unknown && f.unknown.length ? ` · odds uncertain: the helper does not know ${f.unknown.map(camelWords).join(', ')} (a game update?)` : '');
   for (const f of farm.slice(0, 8)) {
     items.push({ kind: paysCurrency(f, target) ? 'focus' : 'farm', text: `${f.name}  ${f.wins}/${maxVictories}`,
-      sub: `Wins ${Math.round(f.winRate * 100)}% in ~${fmtSecs(f.ttk)} · pays ${rewardText(f)}${unsure(f)}` });
+      sub: `Wins ${Math.round(f.winRate * 100)}% in ~${fmtSecs(f.ttk)} · pays ${rewardText(f)}${howWin(f) ? ` · ${howWin(f)}` : ''}${unsure(f)}` });
   }
   if (farm.length > 8) items.push({ kind: 'note', text: `+${farm.length - 8} more beatable sketches.` });
   for (const f of close.slice(0, 4)) {
     items.push({ kind: 'risky', text: `${f.name}  ${f.wins}/${maxVictories}`,
-      sub: `${f.verdict === 'slow' ? `Winnable but slow (~${fmtSecs(f.ttk)})` : `Wins ${Math.round(f.winRate * 100)}% of fights`} · pays ${rewardText(f)}${f.verdict === 'close' ? ` · ${blockers(ctx, f).join('; ') || 'luck decides it'}` : ''}${unsure(f)}` });
+      sub: `${f.verdict === 'slow' ? `Winnable but slow (~${fmtSecs(f.ttk)})` : `Wins ${Math.round(f.winRate * 100)}% of fights`} · pays ${rewardText(f)}${howWin(f) ? ` · ${howWin(f)}` : ''}${f.verdict === 'close' ? ` · ${blockers(ctx, f).join('; ') || 'luck decides it'}` : ''}${unsure(f)}` });
   }
   if (lose.length) {
     // Closest fights first: those are the next to become beatable.
@@ -1025,8 +1053,10 @@ function fightPlan(ctx) {
         return [label, estimateFight(P2, s, ctx.universe, ctx.ta).winRate];
       });
       const good = tries.find(([, w]) => w >= 0.5);
+      const ls = f.winRate === 0 ? longShot(ctx.P, s, ctx.universe, ctx.ta, { budgetMs: 150 }) : null;
+      const lsText = longShotText(ctx, ls);
       items.push({ kind: 'locked', text: `${f.name}: ${what.length ? what[0] : 'out-fought on plain stats'}`,
-        sub: `${what.slice(1).join('; ')}${what.length > 1 ? '. ' : ''}${good ? `With ${good[0]} you would win about ${Math.round(good[1] * 100)}%.` : `Even ATK and HP ×2 wins only ${Math.round(tries[2][1] * 100)}%: it needs a specific counter, not raw stats.`} Pays ${rewardText(f)}.` });
+        sub: `${what.slice(1).join('; ')}${what.length > 1 ? '. ' : ''}${good ? `With ${good[0]} you would win about ${Math.round(good[1] * 100)}%.` : `Even ATK and HP ×2 wins only ${Math.round(tries[2][1] * 100)}%: it needs a specific counter, not raw stats.`}${lsText ? ` ${lsText}.` : ''} Pays ${rewardText(f)}.` });
     }
   }
   items.push({ kind: 'note', text: 'Odds come from replaying the game’s own combat rules 30–120 times with your stats (every combat stat, Energy Wave and Inspiration included). The Prediction check below compares them with your real fights.' });
@@ -2396,9 +2426,13 @@ function universeNeeds(ctx) {
       const est = f || estimateFight(ctx.P, s, u, ctx.ta);
       const row = { id, name: s.name, perLog, wins, winRate: est.winRate, ttk: est.ttk, hidden: ctx.hidden.has(id) };
       if (est.winRate < 0.9) row.need = statsNeeded(ctx.P, (P) => simulate(P, s, u, ctx.ta, quick).winRate);
+      row.sketch = s;
       payers.push(row);
     }
     payers.sort((a, b) => b.perLog - a.perLog);
+    // The best payer you can't beat yet may still fall to luck (Mega Pan to Hot Potato).
+    const top = payers.find((p) => p.winRate < 0.05);
+    if (top) top.long = longShot(ctx.P, top.sketch, u, ctx.ta, { budgetMs: 800, maxRuns: 20000 });
   }
   const value = { artist, tool, payers, homeLevel };
   planMemo = { key, at: ctx.now, value };
@@ -2463,6 +2497,15 @@ function universePlan(ctx) {
       } else {
         verdict = `Every ${t.cur} sketch here together pays ~${fmtLog(allLog)}, short of ${fmtLog(gapLog)}: each victory has to pay more, or the rest must come from outside battles.`;
       }
+      // A lucky win on a big payer can beat waiting for stats.
+      const lucky = later.find((p) => p.long && p.long.wins && vics(p) !== Infinity);
+      if (lucky) {
+        const luckH = lucky.long.avgFight / lucky.long.winRate / 3600 * vics(lucky);
+        const statH = hoursFor(lucky.need);
+        if (statH === null || luckH < statH) {
+          verdict += ` Fastest now: leave ${lucky.name} on auto-retry${ctx.state.autoRetryUnlocked ? '' : ' (buy the Auto Retry tool)'}. About 1 fight in ${Math.round(1 / lucky.long.winRate).toLocaleString('en-US')} is a win, ~${fmtSecs(luckH * 3600)} for the ${vics(lucky) === 1 ? 'one win' : `${vics(lucky)} wins`} that cover${vics(lucky) === 1 ? 's' : ''} it${statH !== null && Number.isFinite(statH) ? `, against ~${fmtSecs(statH * 3600)} to outgrow it` : ''}; your stats keep growing meanwhile, which raises the odds.`;
+        }
+      }
       const brushLine = brushAdj > 0 ? ` These amounts assume you equip your best ${t.cur} reward brush (×${fmt(bb.value)}${onNow > 1 ? `; ×${fmt(onNow)} is on now` : '; none is on now'}): do that before farming.` : '';
       items.push({ kind: 'do', text: `${step++}. Get ${fmtLog(gapLog)} more ${t.cur} for the Artist tool (have ${fmtLog(t.haveLog)} of ${fmtLog(t.costLog)}).`,
         sub: `${verdict}${brushLine} Spend no ${t.cur} until you buy it; the unlock survives a Redraw, the currency does not.` });
@@ -2472,7 +2515,7 @@ function universePlan(ctx) {
       }
       for (const p of later.slice(0, 2)) {
         items.push({ kind: 'locked', text: `${p.name}: pays ~${fmtLog(per(p))} ${t.cur} a victory, you win ${Math.round(p.winRate * 100)}%`,
-          sub: `~${fmtLog(restLog(p))} to Max Victories. ${p.need ? `Needs ${multText(p.need)} to win 90%: ${etaText(p.need)}.` : 'Even ATK ×10000 is not enough: it needs a specific counter.'}` });
+          sub: `~${fmtLog(restLog(p))} to Max Victories. ${p.need ? `Needs ${multText(p.need)} to win 90%: ${etaText(p.need)}.` : 'Even ATK ×10000 is not enough: it needs a specific counter.'}${p.long && p.long.wins ? ` ${longShotText(ctx, p.long)}.` : ''}` });
       }
       // The reward exponent skill: +0.01 a level raises every victory's pay by 10^(0.01 × base).
       const best = [...need.payers].sort((a, b) => restLog(b) - restLog(a))[0];
@@ -2572,4 +2615,131 @@ function winChances(state, data, ids) {
   return out;
 }
 
-module.exports = { analyze, codeAlerts, featAlerts, estimateFight, averageHitEstimate, winChances, predictWin, softcapTier, fmtLog, lg };
+// The softcap tier to Redraw at while playing actively. Same rule as qeGrowth: Redraw once this
+// run adds to lifetime QE (the next softcap base) more slowly than its own average. It projects
+// forward from your QE rate over the last ~10 minutes with that rate held flat (before the softcap
+// divisor), so it is a floor: if the rate is still climbing, the target moves up as you play.
+// Each tier divides QE gain by 2n, and every 10th by 10d·n, so time per tier grows about ×4.
+function activeSoftcapTarget(ctx) {
+  const c = (ctx.universe && ctx.universe.constraints) || {};
+  if (c.quintessenceRedrawMinutesDivisor) return null; // timed by run minutes instead
+  const base = ctx.redrawCount === 0 ? ctx.softcapBaseLog : ctx.lifetimeLog;
+  if (!(base > -Infinity) || !(ctx.pendingLog > -Infinity) || !(ctx.runMinutes > 1)) return null;
+  const pts = (ctx.history || []).filter((h) => h.redrawCount === ctx.redrawCount && h.pendingLog > -Infinity && ctx.now - h.t >= 300000)
+    .sort((a, b) => b.t - a.t);
+  const from = pts.find((h) => ctx.now - h.t >= 600000) || pts[pts.length - 1];
+  if (!from) return null;
+  const n = ctx.softcapN;
+  const red = Number(ctx.eff.softcapMilestonePenaltyReduction) || 0;
+  const rel = (x) => Math.pow(10, Math.max(-300, Math.min(300, x - base)));
+  // Raw rate (before the softcap divisor) in lifetime units per minute, from the gain in that
+  // window. The window may cross a tier, so divide the gain out piece by piece.
+  const tierOf = (P) => (P < 1 ? 0 : Math.floor(Math.log2(P) + 1e-12) + 1);
+  const divOf = (k) => Math.pow(10, softcapDivisorLog(k, n, red));
+  const P0 = rel(from.pendingLog), P1 = rel(ctx.pendingLog);
+  if (!(P1 > P0)) return { flat: true, tierNow: softcapTier(ctx.pendingLog, base) };
+  // Minutes of raw rate 1 needed to take pending from a to b, tier by tier.
+  const work = (a, b) => {
+    let w = 0;
+    for (let P = a; P < b;) {
+      const k = tierOf(P);
+      const end = Math.min(b, k === 0 ? 1 : Math.pow(2, k));
+      w += (end - P) * divOf(k);
+      P = end;
+    }
+    return w;
+  };
+  const r = work(P0, P1) / ((ctx.now - from.t) / 60000);
+  // Walk forward in small steps of pending QE until the run's marginal growth of ln(lifetime)
+  // falls below its average so far.
+  let P = P1, t = ctx.runMinutes, waited = 0;
+  const avg = () => Math.log(1 + P) / t;
+  const marginal = () => r / divOf(tierOf(P)) / (1 + P);
+  const startTier = tierOf(P);
+  if (marginal() < avg()) return { now: true, tierNow: startTier, rate: r };
+  for (let guard = 0; guard < 20000; guard++) {
+    const k = tierOf(P);
+    const top = k === 0 ? 1 : Math.pow(2, k);
+    const step = Math.max((top - (k === 0 ? 0 : top / 2)) / 50, 1e-9);
+    const dt = Math.min(step, top - P + 1e-12) * divOf(k) / r;
+    P = Math.min(P + step, top + 1e-12);
+    t += dt; waited += dt;
+    if (marginal() < avg() || waited > 7 * 24 * 60) break;
+  }
+  const tier = tierOf(P);
+  const pendingLog = base + Math.log10(P);
+  // The next ATK skill level (what the Artist needs) and the tier whose pending QE pays for it.
+  let buys = null;
+  const want = ['Bold Strokes', 'Bolder Strokes'].map((nm) => (ctx.data.skills || []).find((x) => x.name === nm)).filter(Boolean).map((x) => x.id);
+  const after = addLog(ctx.quintessenceLog, pendingLog);
+  for (const id of want) {
+    const st = skillState(ctx, id);
+    if (!st || st.maxed || st.locked || st.costLog <= ctx.quintessenceLog) continue;
+    const needLog = st.costLog + Math.log10(1 - Math.pow(10, Math.min(-1e-9, ctx.quintessenceLog - st.costLog)));
+    const needTier = softcapTier(needLog, base) || 0;
+    if (!buys || st.costLog < buys.costLog) {
+      buys = { name: st.skill.name, level: st.level + 1, costLog: st.costLog, needTier, inReach: after >= st.costLog,
+        minutes: rel(needLog) > P1 ? work(P1, rel(needLog)) / r : 0 };
+    }
+  }
+  return { tier: Math.max(1, tier), tierNow: startTier, pendingLog, minutes: waited, capped: waited > 7 * 24 * 60, rate: r, buys };
+}
+
+// What the Redraw tab's kill plan (killplan.js) needs from the save: your win chance on every
+// sketch not beaten yet, and, while the Artist tool is still to buy, what one win and a maxed
+// sketch would pay toward it (with your best brush for that currency on).
+function killPlanInputs(state, data, history = []) {
+  const ctx = buildContext(state, data, Date.now(), history);
+  ctx.history = history;
+  const wins = state.sketchRunVictories || {};
+  const ids = (state.availableSketches || []).filter((id) => ctx.info.has(id) && !((wins[id] || 0) > 0));
+  const known = new Map(ctx.fights.map((f) => [f.id, f.winRate]));
+  const chances = {};
+  for (const id of ids) chances[id] = known.has(id) ? known.get(id) : estimateFight(ctx.P, ctx.info.get(id), ctx.universe, ctx.ta).winRate;
+  let tool = null;
+  const t = artistTool(ctx);
+  if (t && t.haveLog < t.costLog) {
+    const gapLog = t.costLog + Math.log10(1 - Math.pow(10, t.haveLog - t.costLog));
+    const key = `reward:${t.cur}`;
+    const bb = bestBrushFor(usableBrushes(ctx), key);
+    const onNow = Number(ctx.equippedEffects[key]) || 1;
+    const brushAdj = bb && bb.value > onNow ? Math.log10(bb.value / onNow) : 0;
+    const d = Number(ctx.fund.rewardDecay) || 1;
+    const perWin = 1 + Math.max(0, Number(ctx.fund.extraVictoriesPerWin) || 0);
+    const pay = {};
+    for (const id of ids) {
+      const perLog = rewardLog(ctx, ctx.info.get(id), t.cur);
+      if (perLog === -Infinity) continue;
+      pay[id] = { winLog: perLog + brushAdj + Math.log10(decaySum(perWin, d)), totalLog: perLog + brushAdj + Math.log10(decaySum(ctx.maxVictories, d)) };
+    }
+    tool = { cur: t.cur, gapLog, pay, brush: bb && bb.value > onNow ? bb.value : null };
+  }
+  let softcap = null;
+  try { softcap = activeSoftcapTarget(ctx); } catch { /* shown without it */ }
+  const cfg = state.autoRedrawConfig || {};
+  if (softcap) softcap.autoRedraw = (ctx.mv.firstClearPerkIds || []).includes('auto-redraw') ? { on: Boolean(cfg.enabled && cfg.softcapEnabled), tier: Number(cfg.softcapTier) || null } : null;
+  return { chances, tool, softcap: softcapText(ctx, softcap, tool) };
+}
+
+// The kill plan's "Redraw at" line, as text.
+function softcapText(ctx, sc, tool) {
+  const hold = tool ? ` Not before the Artist tool, though: a Redraw zeroes your ${tool.cur}.` : '';
+  if (!sc) return { text: 'Playing actively: Redraw target needs a few minutes of readings', sub: `The helper times it from how fast pending QE grows in this Redraw.${hold}` };
+  if (sc.flat) return { text: 'Pending QE is not growing right now', sub: `${sc.tierNow ? `Softcap ${sc.tierNow} now` : 'Not at the softcap yet'}. Nothing to time a Redraw by until it moves again.${hold}` };
+  const ar = sc.autoRedraw ? (sc.autoRedraw.on && sc.autoRedraw.tier === sc.tier ? ' Auto-Redraw is already set to it.' : ` Set Auto-Redraw to softcap ${sc.tier}.`) : '';
+  let skill = '';
+  if (sc.buys) {
+    const b = sc.buys;
+    skill = b.inReach ? ` A Redraw then also pays for ${b.name} ${b.level} (${fmtLog(b.costLog)} QE).`
+      : ` ${b.name} ${b.level} (${fmtLog(b.costLog)} QE) needs softcap ${b.needTier} in one run (~${fmtSecs(b.minutes * 60)} at this rate)${b.needTier > sc.tier ? ', so bank it over a few runs at the target instead' : ''}.`;
+  }
+  if (sc.now) {
+    return { text: `Playing actively: Redraw now (softcap ${sc.tierNow})`,
+      sub: `This run now adds to lifetime QE more slowly than its own average, so a fresh run grows it faster. Going AFK or to bed? Leave it running.${skill}${ar}${hold}` };
+  }
+  return { text: `Playing actively: Redraw at softcap ${sc.tier}`,
+    sub: `Pending QE ${fmtLog(sc.pendingLog)}, ${sc.capped ? 'over a week' : `about ${fmtSecs(sc.minutes * 60)}`} from now at your rate over the last 10 minutes (${sc.tierNow ? `softcap ${sc.tierNow} now` : 'not at the softcap yet'}). `
+      + `Past it, a fresh run grows lifetime QE faster, because each tier halves QE gain. It is a floor: if your rate is still climbing it moves up. AFK or overnight, leave the run going.${skill}${ar}${hold}` };
+}
+
+module.exports = { analyze, codeAlerts, featAlerts, estimateFight, averageHitEstimate, winChances, predictWin, killPlanInputs, softcapTier, fmtLog, lg };

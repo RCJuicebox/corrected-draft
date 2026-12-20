@@ -889,6 +889,96 @@ function removalsGroup(rm) {
   return details;
 }
 
+// Kill plan (killplan.js): what to kill next, in what order, and the priorities that make
+// auto-challenge do it.
+function planSketchRow(r, lead, note) {
+  const row = el('div', 'sketch-row');
+  row.append(el('span', `rar-dot r-${r.rarity}`));
+  const name = el('span', 'sk-name', `${lead}${r.name}`);
+  const gains = r.gains.filter((g) => STAT_SHORT[g.stat] || r.gains.length <= 2);
+  if (gains.length) name.append(el('span', 'sk-sub', gainText(gains)));
+  if (note) name.append(note);
+  const tags = el('span', 'tags');
+  if (r.toolSource) tags.append(pill('Artist tool', 'accent'));
+  if (r.isNew) tags.append(pill('New', 'accent'));
+  if (r.chance !== null) tags.append(pill(`${chanceText(r.chance)} win`, r.chance >= 0.9 ? 'good' : r.chance >= 0.35 ? 'info' : ''));
+  if (r.hidden) tags.append(pill('Hidden: unhide', 'warn'));
+  row.append(name, tags);
+  return row;
+}
+
+function removesNote(x, prefix = '→ removes ') {
+  const n = el('span', 'sk-sub removes');
+  if (!x) { n.append(`${prefix}nothing`); return n; }
+  n.append(prefix, el('b', x.value >= 0.03 ? 'hit' : '', x.name), ` (${x.rarity}${x.value < 0.03 ? ', junk' : ''})`);
+  return n;
+}
+
+function killPlanGroup(kp) {
+  const pills = [];
+  if (kp.steps.length) pills.push(pill(`${kp.steps.length} kills`, 'accent'));
+  if (kp.changes.length) pills.push(pill(`${kp.changes.length} priority changes`, 'warn'));
+  const details = group('redraw:killplan', 'Kill plan', { open: true, pills });
+  const list = el('div', 'items');
+  list.append(el('div', 'meta-line', 'Kills what gives ATK, HP or Armor (or is new to your Glossary, or pays for the Artist tool), '
+    + 'in an order whose removals land on junk. Junk stays unbeaten on purpose: every unbeaten sketch is somewhere a removal can land. '
+    + 'Junk is only killed when that shows more of the list. Redone after every save; only what you can win 90%+ now is planned.'));
+  if (kp.softcap) {
+    const row = el('div', 'sketch-row');
+    const name = el('span', 'sk-name', kp.softcap.text);
+    name.append(el('span', 'sk-sub', kp.softcap.sub));
+    const tags = el('span', 'tags');
+    tags.append(pill('Redraw', 'info'));
+    row.append(name, tags);
+    list.append(row);
+  }
+
+  // The priorities to set, grouped by value.
+  if (kp.changes.length) {
+    const by = new Map();
+    for (const c of kp.changes) { if (!by.has(c.to)) by.set(c.to, []); by.get(c.to).push(c); }
+    const keys = [...by.keys()].sort((a, b) => (a === 'X') - (b === 'X') || Number(a) - Number(b));
+    for (const k of keys) {
+      const row = el('div', 'sketch-row');
+      const names = by.get(k).map((c) => `${c.name}${c.hidden ? ' (hidden)' : ''}`);
+      const byRarity = (list) => ['framed', 'rough', 'scrap'].map((rar) => [rar, list.filter((c) => c.rarity === rar)]).filter(([, l]) => l.length);
+      const what = k === 'X' ? `Set to X (${names.length}): never auto-fought, kept unbeaten`
+        : Number(k) === kp.maxPriority && by.get(k).length === 1 && kp.later.some((l) => l.toolSource && l.id === by.get(k)[0].id)
+          ? `Set to ${k}: fought last` : `Set to ${k}`;
+      const name = el('span', 'sk-name', what);
+      if (k === 'X') {
+        for (const [rar, l] of byRarity(by.get(k))) name.append(el('span', 'sk-sub', `${RARITY_NAME[rar] || (rar === 'scrap' ? 'Scrap' : rar)}: ${l.map((c) => `${c.name}${c.hidden ? ' (hidden)' : ''}`).join(', ')}`));
+      } else name.append(el('span', 'sk-sub', names.join(', ')));
+      const tags = el('span', 'tags');
+      tags.append(pill(k === 'X' ? 'X' : `Priority ${k}`, k === 'X' ? '' : 'accent'));
+      row.append(name, tags);
+      list.append(row);
+    }
+  } else if (kp.steps.length || kp.unbeaten) {
+    list.append(el('div', 'sketch-row none', 'Your priorities already match the plan'));
+  }
+
+  kp.steps.slice(0, 12).forEach((s, i) => {
+    const note = s.kind === 'stone'
+      ? removesNote(s.removes, `Kill to see ${s.reveals} more sketch${s.reveals === 1 ? '' : 'es'} · removes `)
+      : removesNote(s.removes);
+    list.append(planSketchRow(s, `${i + 1}. `, note));
+  });
+  if (kp.steps.length > 12) list.append(el('div', 'meta-line', `+${kp.steps.length - 12} more kills after these.`));
+  for (const h of kp.holds) list.append(planSketchRow(h, 'Wait: ', removesNote(h.removes, 'its first win would remove ')));
+  for (const l of kp.later.slice(0, 6)) {
+    const n = el('span', 'sk-sub');
+    n.append(l.toolSource
+      ? `Later: one win pays for the Artist tool. Leave it fought last${kp.tool && kp.tool.brush ? ` and wear your ${kp.tool.cur} reward ×${Number(kp.tool.brush.toPrecision(3))} brush when it is the only one left` : ''}.`
+      : `Later: worth having, not winnable yet${l.atRisk ? '; a planned kill could still remove it' : ''}.`);
+    list.append(planSketchRow(l, '', n));
+  }
+  if (!kp.steps.length && !kp.later.length && !kp.holds.length) list.append(el('div', 'sketch-row none', 'Nothing left worth a first win this Redraw'));
+  if (kp.junkCount) list.append(el('div', 'meta-line', `${kp.junkCount} junk sketch${kp.junkCount === 1 ? '' : 'es'} left unbeaten as decoys.`));
+  details.append(list);
+  return details;
+}
+
 function statChip(n, label, hot) {
   const c = el('div', `stat-chip${hot ? ' hot' : ''}`);
   c.append(el('span', 'n', String(n)), el('span', 'l', label));
@@ -924,6 +1014,7 @@ function renderRedraw(r) {
   const chips = el('div', 'summary-chips');
   chips.append(statChip(r.redrawCount, 'Redraw'), statChip(total, 'Sketches'), statChip(r.scrapCount, 'Scrap'), statChip(newCount, 'New', newCount > 0));
   body.append(chips);
+  if (r.removals && r.removals.plan) body.append(killPlanGroup(r.removals.plan));
   if (r.removals) body.append(removalsGroup(r.removals));
 
   for (const g of r.groups) {
