@@ -202,7 +202,9 @@ ipcMain.handle('strategy', (_e, opts) => {
     const state = readSaveState();
     if (!state) return lastStrategy || { ok: false, error: 'No Rejected Draft save found yet.' };
     recordPending(state);
-    lastStrategy = { ok: true, ...analyze(state, strategyData, Date.now(), pendingHistory, { deaths: deathLog, reset: (opts && opts.reset) || null, fightLog: fightTracker ? fightTracker.entries() : [] }), readAt: Date.now(), saveAgeMs };
+    let killPlan = null;
+    try { const rm = removalsFor(state); killPlan = rm && rm.plan; } catch { /* the Beat tab shows no kill plan this time */ }
+    lastStrategy = { ok: true, ...analyze(state, strategyData, Date.now(), pendingHistory, { deaths: deathLog, reset: (opts && opts.reset) || null, fightLog: fightTracker ? fightTracker.entries() : [] }), killPlan, readAt: Date.now(), saveAgeMs };
     return lastStrategy;
   } catch (err) {
     // A save caught mid-write: keep showing the last good reading.

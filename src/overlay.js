@@ -408,12 +408,12 @@ async function tick() {
 }
 
 // ---------- Tabs ----------
-// Top tabs: critique, strategy (Plan), redraw, brushes, uni (Skills), feats.
+// Top tabs: critique, strategy (Plan), beat, redraw, brushes, uni (Skills), feats.
 // Brushes holds three sub-tabs: brush (Advice), matrix (Effects), presets.
 
-const PANELS = ['critique', 'strategy', 'redraw', 'brush', 'matrix', 'presets', 'uni', 'feats'];
+const PANELS = ['critique', 'strategy', 'beat', 'redraw', 'brush', 'matrix', 'presets', 'uni', 'feats'];
 const BRUSH_SUBS = new Set(['brush', 'matrix', 'presets']);
-const READS_SAVE = new Set(['strategy', 'brush', 'matrix', 'presets', 'uni', 'feats']); // filled from the save's strategy reading
+const READS_SAVE = new Set(['strategy', 'beat', 'brush', 'matrix', 'presets', 'uni', 'feats']); // filled from the save's strategy reading
 let activeTab = 'critique';
 let brushSub = prefs.get('brushSub', 'brush');
 if (!BRUSH_SUBS.has(brushSub)) brushSub = 'brush';
@@ -555,7 +555,8 @@ function swapBody(tab, body) {
   panel.scrollTop = scroll;
 }
 
-function renderSections(tab, sections) {
+// `extra` puts another group (the Beat tab's kill plan) right after the section titled extra.after.
+function renderSections(tab, sections, extra = null) {
   const body = el('div');
   for (const section of sections) {
     const details = group(section.title, section.title, {
@@ -565,6 +566,7 @@ function renderSections(tab, sections) {
     for (const item of section.items) list.append(itemRow(item));
     details.append(list);
     body.append(details);
+    if (extra && extra.node && section.title === extra.after) body.append(extra.node);
   }
   if (!sections.length) body.append(el('p', 'empty-line', 'Nothing here yet.'));
   swapBody(tab, body);
@@ -580,14 +582,15 @@ function renderStrategy(result) {
     saveReading = { readAt: result.readAt, saveAgeMs: result.saveAgeMs || 0, universe: result.universe };
     updateSavebar();
   }
-  const key = JSON.stringify([result.sections || result.error, result.matrix]);
+  const key = JSON.stringify([result.sections || result.error, result.matrix, result.killPlan]);
   if (key === strategyShown) return;
   strategyShown = key;
-  // Sections marked tab: 'brush', 'presets', 'uni' or 'feats' go to those tabs, the rest to Plan.
-  for (const [tab, keep] of [['strategy', (s) => !s.tab], ['brush', (s) => s.tab === 'brush'], ['presets', (s) => s.tab === 'presets'], ['uni', (s) => s.tab === 'uni'], ['feats', (s) => s.tab === 'feats']]) {
+  // Sections marked tab: 'beat', 'brush', 'presets', 'uni' or 'feats' go to those tabs, the rest to Plan.
+  for (const [tab, keep] of [['strategy', (s) => !s.tab], ['beat', (s) => s.tab === 'beat'], ['brush', (s) => s.tab === 'brush'], ['presets', (s) => s.tab === 'presets'], ['uni', (s) => s.tab === 'uni'], ['feats', (s) => s.tab === 'feats']]) {
     $(`${tab}-empty`).hidden = result.ok;
     if (!result.ok) { $(`${tab}-empty`).textContent = result.error; $(`${tab}-body`).replaceChildren(); continue; }
-    renderSections(tab, result.sections.filter(keep));
+    const extra = tab === 'beat' && result.killPlan ? { after: 'Every run', node: killPlanGroup(result.killPlan, 'beat:killplan', false) } : null;
+    renderSections(tab, result.sections.filter(keep), extra);
   }
   $('matrix-empty').hidden = Boolean(result.ok && result.matrix);
   if (!result.ok) $('matrix-empty').textContent = result.error;
@@ -914,16 +917,17 @@ function removesNote(x, prefix = '→ removes ') {
   return n;
 }
 
-function killPlanGroup(kp) {
+// In the Beat tab the Redraw line is part of "Every run", so it is left out here (withSoftcap false).
+function killPlanGroup(kp, id = 'redraw:killplan', withSoftcap = true) {
   const pills = [];
   if (kp.steps.length) pills.push(pill(`${kp.steps.length} kills`, 'accent'));
   if (kp.changes.length) pills.push(pill(`${kp.changes.length} priority changes`, 'warn'));
-  const details = group('redraw:killplan', 'Kill plan', { open: true, pills });
+  const details = group(id, 'Kill plan', { open: true, pills });
   const list = el('div', 'items');
   list.append(el('div', 'meta-line', 'Kills what gives ATK, HP or Armor (or is new to your Glossary, or pays for the Artist tool), '
     + 'in an order whose removals land on junk. Junk stays unbeaten on purpose: every unbeaten sketch is somewhere a removal can land. '
     + 'Junk is only killed when that shows more of the list. Redone after every save; only what you can win 90%+ now is planned.'));
-  if (kp.softcap) {
+  if (kp.softcap && withSoftcap) {
     const row = el('div', 'sketch-row');
     const name = el('span', 'sk-name', kp.softcap.text);
     name.append(el('span', 'sk-sub', kp.softcap.sub));
