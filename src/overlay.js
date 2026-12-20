@@ -904,6 +904,7 @@ function planSketchRow(r, lead, note) {
   const tags = el('span', 'tags');
   if (r.toolSource) tags.append(pill('Artist tool', 'accent'));
   if (r.isNew) tags.append(pill('New', 'accent'));
+  for (const q of r.qe || []) tags.append(pill(q, 'good'));
   if (r.chance !== null) tags.append(pill(`${chanceText(r.chance)} win`, r.chance >= 0.9 ? 'good' : r.chance >= 0.35 ? 'info' : ''));
   if (r.hidden) tags.append(pill('Hidden: unhide', 'warn'));
   row.append(name, tags);

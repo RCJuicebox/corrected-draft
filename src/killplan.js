@@ -84,6 +84,9 @@ function killPlan(state, data, inputs) {
       v += 2 * (GLOSSARY_VALUE[s.rarity] / gloss) * (WEIGHT.attack + WEIGHT.maxHp);
       why.push('new');
     }
+    // Concept milestones it pays this run (QE), in the same points.
+    const cp = (inputs.concepts || {})[id];
+    if (cp && cp.pts > 0) { v += cp.pts * (sim ? 1 : WORTH_STATS / WORTH_SIM); why.push(...cp.what); }
     if (tool && tool.pay[id]) {
       const p = tool.pay[id];
       if (p.winLog >= tool.gapLog) { v += TOOL_SOURCE; why.push('tool'); } else v += 3 * Math.min(1, Math.pow(10, p.totalLog - tool.gapLog));
@@ -98,7 +101,7 @@ function killPlan(state, data, inputs) {
     return {
       id, name: s.name, rarity: s.rarity,
       gains: (s.statRewards || []).map((g) => ({ stat: g.stat, amount: g.amount })),
-      value: val.v, isNew: val.why.includes('new'), toolSource: val.why.includes('tool'),
+      value: val.v, isNew: val.why.includes('new'), toolSource: val.why.includes('tool'), qe: val.why.filter((w) => / M\d+$/.test(w)),
       chance: typeof chances[id] === 'number' ? chances[id] : null,
       hidden: hidden.has(id),
       priority: Object.prototype.hasOwnProperty.call(priorities, id) ? priorities[id] : null,
