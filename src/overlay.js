@@ -945,11 +945,11 @@ function killPlanGroup(kp, id = 'redraw:killplan', withSoftcap = true) {
   const details = group(id, 'Kill plan', { open: true, pills });
   const list = el('div', 'items');
   const worth = kp.scored === 'artist'
-    ? `Kills what raises your chance against the Artist most (each sketch's full run of rewards, simulated; new Glossary entries count too)${kp.measuring ? `, still measuring ${kp.measuring} sketches` : ''}, `
+    ? `Kills what builds this run's ATK and HP and raises your chance against the Artist most (each sketch's full run of rewards, simulated; new Glossary entries count too)${kp.measuring ? `, still measuring ${kp.measuring} sketches` : ''}, `
     : 'Kills what gives ATK, HP or Armor (or is new to your Glossary, or pays for the Artist tool), ';
   list.append(el('div', 'meta-line', worth
     + 'in an order whose removals land on junk. Junk stays unbeaten on purpose: every unbeaten sketch is somewhere a removal can land. '
-    + 'Junk is only killed when that shows more of the list or stops a removal hitting something you want. Sure kills (90%+) come first, then long shots: a loss costs only time. Redone after every save.'));
+    + 'Junk is only killed when that shows more of the list or stops a removal hitting something you want. Once those are done it lists the other sure kills (90%+) that still add something, then long shots: a loss costs only time. Redone after every save.'));
   if (kp.softcap && withSoftcap) {
     const row = el('div', 'sketch-row');
     const name = el('span', 'sk-name', kp.softcap.text);
@@ -964,13 +964,13 @@ function killPlanGroup(kp, id = 'redraw:killplan', withSoftcap = true) {
   if (kp.changes.length) {
     const row = el('div', 'sketch-row');
     const name = el('span', 'sk-name', `Set to priority 1 (${kp.changes.length})`);
-    name.append(el('span', 'sk-sub', `${kp.changes.map((c) => `${c.name}${c.hidden ? ' (hidden)' : ''}`).join(', ')}. The planned kills all go to 1; leave the rest as they are.`));
+    name.append(el('span', 'sk-sub', `${kp.changes.map((c) => `${c.name}${c.hidden ? ' (hidden)' : ''}`).join(', ')}. ${kp.lead ? 'Fight this one first, with nothing else unbeaten at 1: it does more for your stats than the rest together, and they go faster after it' : 'The planned kills all go to 1; leave the rest as they are'}.`));
     const tags = el('span', 'tags');
     tags.append(pill('Priority 1', 'accent'));
     row.append(name, tags);
     list.append(row);
   } else if (kp.steps.length) {
-    list.append(el('div', 'sketch-row none', 'Every planned kill is at priority 1'));
+    list.append(el('div', 'sketch-row none', kp.lead ? `${kp.steps[0].name} is at priority 1: fight it before the rest` : 'Every planned kill is at priority 1'));
   }
 
   kp.steps.slice(0, 12).forEach((s, i) => {
@@ -981,6 +981,9 @@ function killPlanGroup(kp, id = 'redraw:killplan', withSoftcap = true) {
         : s.kind === 'loss' ? removesNote(s.removes, 'Worth more than what it costs · removes ', kp.worth)
           : s.kind === 'least' ? removesNote(s.removes, 'Every first win here costs something you want, and nothing else is left to fight; this costs least · removes ', kp.worth)
             : removesNote(s.removes, undefined, kp.worth);
+    // How much it multiplies this run's ATK and HP, when that is why it is here.
+    const rise = s.raises ? [s.raises.atk >= 1.1 ? `ATK ×${Number(s.raises.atk.toPrecision(2))}` : '', s.raises.hp >= 1.1 ? `HP ×${Number(s.raises.hp.toPrecision(2))}` : ''].filter(Boolean).join(', ') : '';
+    if (rise && note) note.prepend(el('b', '', `This run: ${rise} · `));
     list.append(planSketchRow(s, `${i + 1}. `, note));
   });
   if (kp.steps.length > 12) list.append(el('div', 'meta-line', `+${kp.steps.length - 12} more kills after these.`));

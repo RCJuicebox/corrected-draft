@@ -746,9 +746,16 @@ function doNow(ctx) {
     items.push({ kind: 'do', text: `Claim ${c.currency} Milestone ${c.milestone + 1} in the Conceptual Synthesizer.`,
       sub: state.conceptualBridgeUnlocked ? 'Conceptual Bridge only re-applies milestones from earlier Redraws.' : 'Milestones are not applied until you click them.' });
   }
+  const fightNow = artistFightItem(ctx);
+  if (fightNow) items.push(fightNow);
   items.push(...deathItems(ctx));
   const toolItem = artistToolItem(ctx);
   if (toolItem) items.push(toolItem);
+  // A weak board shows in the first minutes, before any time has gone into the run.
+  if (ctx.runMinutes < 20) {
+    try { beatEveryRun(ctx); } catch { /* shown in Every run */ }
+    if (ctx.weakStart) items.push({ kind: 'do', text: 'Weak board: set the guarantees and Redraw now.', sub: `A run with the guarantees in Beat, Every run reaches ${ctx.weakStart}. This one is only just started, so little is lost.` });
+  }
   const wrongBrush = wrongBrushItem(ctx);
   if (wrongBrush) items.push(wrongBrush);
   const targetItem = milestoneTargetItem(ctx);
@@ -888,6 +895,11 @@ function redrawAdvice(ctx) {
   const divLog = softcapDivisorLog(tier, n, Number(ctx.eff.softcapMilestonePenaltyReduction) || 0);
   const capText = tier ? `Softcap tier ${tier}: QE gain ÷${fmtLog(divLog)}${n > 1 ? ` (each tier ÷${2 * n} in this universe, not ÷2)` : ''}.` : 'Not at the softcap yet.';
   const c = (ctx.universe && ctx.universe.constraints) || {};
+  const art = artistOdds(ctx);
+  if (art && art.ready) {
+    return { tier, now: false, hold: true, headline: `Don't Redraw: you can beat the Artist in this run (${oddsText(art.now.winRate)} a try).`,
+      sub: `${art.now.winRate >= 0.9 ? 'A' : 'That is a'}${triesText(art.now.winRate, art.now.avgFight).slice(1)}; a Redraw resets your ATK and HP. ${capText}` };
+  }
   if (c.quintessenceRedrawMinutesDivisor) {
     return { tier, now: false, headline: 'This universe divides Redraw QE by minutes in the Redraw.',
       sub: 'Redraw once pending QE grows slower than the square of the run time, i.e. when doubling the run time no longer quadruples pending QE.' };
@@ -906,6 +918,10 @@ function redrawAdvice(ctx) {
   if (tool && tool.haveLog < tool.costLog && (tool.payers.length || tool.growing || tool.unknown)) {
     return { tier, now: false, hold: true, headline: "Don't Redraw before buying the Artist tool.",
       sub: `A Redraw zeroes your ${tool.cur} (${fmtLog(tool.haveLog)} of ${fmtLog(tool.costLog)}); the unlock itself stays. ${capText}` };
+  }
+  if (art && art.nearHours !== null) {
+    return { tier, now: false, hold: true, headline: `Keep this run going: the Artist is about ${fmtSecs(Math.max(60, art.nearHours * 3600))} away.`,
+      sub: `At this Redraw's growth you reach ATK ${fmt(art.at.atk)} and HP ${fmt(art.at.hp)} by then (now ${fmt(ctx.P.attack)} and ${fmt(ctx.P.maxHp)}), which wins ${oddsText(art.target.winRate)} a try: enough on Auto Retry. ${capText}` };
   }
   const g = qeGrowth(ctx);
   if (g && g.ratio < 1) {
@@ -2325,8 +2341,9 @@ function multiverse(ctx) {
     if (universe.artistTool && !mv.currentUniverseArtistDefeated) {
       const have = lg((state.currencies || {})[universe.artistTool.currency]);
       const cost = (artistTool(ctx) || {}).costLog ?? universe.artistTool.costLog10;
-      items.push({ kind: mv.currentUniverseArtistUnlocked ? 'do' : 'meter',
-        text: mv.currentUniverseArtistUnlocked ? 'The Artist is unlocked: go beat it.' : `Artist tool (Unlabeled Thing): ${fmtLog(cost)} ${universe.artistTool.currency}`,
+      const art = mv.currentUniverseArtistUnlocked ? artistOdds(ctx) : null;
+      items.push({ kind: art ? (art.ready ? 'do' : 'note') : 'meter',
+        text: mv.currentUniverseArtistUnlocked ? (art && !art.ready && art.at ? `The Artist is unlocked: fight it from ATK ${fmt(art.at.atk)} and HP ${fmt(art.at.hp)}.` : 'The Artist is unlocked: go beat it.') : `Artist tool (Unlabeled Thing): ${fmtLog(cost)} ${universe.artistTool.currency}`,
         sub: mv.currentUniverseArtistUnlocked ? '' : `You have ${fmtLog(have)} ${universe.artistTool.currency} (bar on a log scale).`,
         bar: mv.currentUniverseArtistUnlocked ? undefined : Math.max(0, Math.min(1, have / cost)) });
     }
@@ -2456,28 +2473,103 @@ function statGrowth(ctx) {
 // The cheapest ATK and HP multiples at which the Artist is worth retrying: about 2% a try with Auto
 // Retry (it costs nothing but time), 10% without. Long-run odds, since a few % needs many fights.
 // Memoized per stat level, as it takes a few seconds.
+const artistGoal = (ctx) => (ctx.state.autoRetryUnlocked ? 0.02 : 0.1);
+// A little under the goal still counts: the odds are counted from simulated fights, and the advice
+// must not flip on that noise.
+const NEAR_GOAL = 0.75;
 const retryMemos = new Map();
+let lastTarget = null; // the target given last, as ATK and HP
 let retryMemo = { key: null, value: null }; // the last one asked for, for meditationPick's memo
 function retryTarget(ctx, sk, u, P = ctx.P) {
-  const goal = ctx.state.autoRetryUnlocked ? 0.02 : 0.1;
+  const goal = artistGoal(ctx);
   // Every stat in the key, not just ATK and HP: your best run and your stats now can share those
   // and differ in the rest, and a target found for one means nothing for the other.
   const sig = Object.keys(P).filter((k) => typeof P[k] === 'number').sort().map((k) => `${k}:${Number(P[k].toPrecision(3))}`).join(',');
   const key = [u.id, JSON.stringify(sk.stats), Math.round(lg(P.attack) * 20), Math.round(lg(P.maxHp) * 20), goal, sig].join('|');
   if (retryMemos.has(key)) { retryMemo = { key, value: retryMemos.get(key) }; return retryMemo.value; }
   let best = null;
-  for (const h of [1, 2, 3, 5, 10]) {
-    for (const a of [1, 1.5, 2, 3, 4, 5, 6, 7, 8, 10, 15, 20, 30]) {
-      const cost = Math.log10(a) + Math.log10(h);
-      if (best && cost >= best.cost) break;
-      const r = longShot({ ...P, attack: (P.attack || 0) * a, maxHp: (P.maxHp || 0) * h }, sk, u, ctx.ta, { budgetMs: 120, maxRuns: 300, raw: true });
-      if (r.winRate >= goal) { best = { atk: a, hp: h, winRate: r.winRate, avgFight: r.avgFight, cost, goal }; break; }
+  const atk0 = num(P.attack), hp0 = num(P.maxHp);
+  const tryAt = (a, h) => {
+    const Q = { ...P, attack: atk0 * a, maxHp: hp0 * h };
+    // Fixed fight counts, not a time limit, so the answer is the same on every reading.
+    const quick = longShot(Q, sk, u, ctx.ta, { budgetMs: 1e9, maxRuns: 150, raw: true });
+    return !quick.wins || quick.winRate > goal * 4 ? quick : longShot(Q, sk, u, ctx.ta, { budgetMs: 1e9, maxRuns: 3000, raw: true });
+  };
+  // ATK in fixed steps (×1.12) that don't depend on your stats: the target stays put as you grow
+  // towards it.
+  const STEP = 0.05;
+  const first = Math.floor(lg(atk0) / STEP) + 1;
+  const mult = (i) => (i === 0 ? 1 : Math.pow(10, (first + i - 1) * STEP) / atk0);
+  for (const h of [1, 1.5, 2, 3, 5, 10]) {
+    let lo = 0, hi = 30, hit = null;
+    if (best) while (hi >= 0 && Math.log10(mult(hi)) + Math.log10(h) >= best.cost) hi--;
+    if (hi < 0) break;
+    const top = tryAt(mult(hi), h);
+    if (top.winRate < goal * NEAR_GOAL) continue;
+    hit = { i: hi, r: top };
+    while (lo < hit.i) {
+      const mid = (lo + hit.i) >> 1;
+      const r = tryAt(mult(mid), h);
+      if (r.winRate >= goal * NEAR_GOAL) hit = { i: mid, r }; else lo = mid + 1;
+    }
+    best = { atk: mult(hit.i), hp: h, winRate: hit.r.winRate, avgFight: hit.r.avgFight, cost: Math.log10(mult(hit.i)) + Math.log10(h), goal };
+  }
+  // Near a step's edge a small change in your other stats would move the target back and forth: the
+  // last one stays while it still wins about as often and nothing much cheaper does.
+  const was = lastTarget && lastTarget.u === u.id && lastTarget.goal === goal ? lastTarget : null;
+  if (best && was) {
+    const a = Math.max(1, was.atk / atk0), h = Math.max(1, was.hp / hp0), cost = Math.log10(a) + Math.log10(h);
+    if (Math.abs(cost - best.cost) > 1e-6 && Math.abs(cost - best.cost) < STEP * 1.5) {
+      const w = tryAt(a, h);
+      if (w.winRate >= goal * 0.5) best = { atk: a, hp: h, winRate: w.winRate, avgFight: w.avgFight, cost, goal };
     }
   }
+  if (best) lastTarget = { u: u.id, goal, atk: atk0 * best.atk, hp: hp0 * best.hp };
   if (retryMemos.size > 4) retryMemos.delete(retryMemos.keys().next().value);
   retryMemos.set(key, best);
   retryMemo = { key, value: best };
   return best;
+}
+
+// The Artist fight as it stands: your odds now, and the ATK and HP it takes to be worth retrying
+// (`retryTarget`, from your best run's stats). A lost try costs seconds and a Redraw costs hours, so
+// from `goal` on the advice is to fight and keep the run. Null when there is no Artist left here.
+function artistOdds(ctx) {
+  if (ctx.artistOdds !== undefined) return ctx.artistOdds;
+  ctx.artistOdds = null;
+  const u = ctx.universe;
+  if (!u || !u.artistStats || ctx.mv.currentUniverseArtistDefeated) return null;
+  const homeLevel = ctx.state.gameMode === 'standard' ? Number(ctx.mv.homeArtistDifficulty) || 0 : 0;
+  const sk = { id: `artist:${u.id}`, stats: artistAt(u.artistStats, homeLevel) };
+  const goal = artistGoal(ctx);
+  const PP = planStats(ctx);
+  const target = retryTarget(ctx, sk, u, PP);
+  // A quick look first; the long count only when there is something to count.
+  let now = longShot(ctx.P, sk, u, ctx.ta, { budgetMs: 1e9, maxRuns: 200, raw: true });
+  if (now.wins && now.winRate < 0.5) now = longShot(ctx.P, sk, u, ctx.ta, { budgetMs: 1e9, maxRuns: 2000, raw: true });
+  const enough = now.winRate >= goal * NEAR_GOAL;
+  const at = target ? { atk: num(PP.attack) * target.atk, hp: num(PP.maxHp) * target.hp } : null;
+  const unlocked = !!ctx.mv.currentUniverseArtistUnlocked;
+  const atk = num(ctx.P.attack), hp = num(ctx.P.maxHp);
+  // Half way there in ATK and HP, and growing to it within 4 hours: near enough to keep the run.
+  let nearHours = null;
+  const g = at && atk >= at.atk / 2 && hp >= at.hp / 2 ? statGrowth(ctx) : null;
+  if (g) {
+    const h = Math.max(at.atk > atk ? (g.atk > 0 ? Math.log10(at.atk / atk) / g.atk : Infinity) : 0, at.hp > hp ? (g.hp > 0 ? Math.log10(at.hp / hp) / g.hp : Infinity) : 0);
+    if (h <= 4) nearHours = h;
+  }
+  ctx.artistOdds = { sk, goal, PP, target, at, now, unlocked, enough, ready: unlocked && enough, nearHours: unlocked ? nearHours : null };
+  return ctx.artistOdds;
+}
+const oddsText = (w) => (w >= 0.995 ? '100%' : w >= 0.1 ? `${Math.round(w * 100)}%` : w >= 0.001 ? `${(w * 100).toFixed(1)}%` : w > 0 ? 'under 0.1%' : '0%');
+// How long a win takes on average at `w` a try.
+const triesText = (w, sec) => { const n = Math.ceil(1 / w); return w >= 0.9 ? `a fight lasts ~${fmtSecs(sec)}` : `about ${n} tries, ~${fmtSecs(n * sec)} on average`; };
+
+function artistFightItem(ctx) {
+  const a = artistOdds(ctx);
+  if (!a || !a.ready) return null;
+  return { kind: 'do', text: `Fight the Artist now: ${oddsText(a.now.winRate)} a try.`,
+    sub: `${a.now.winRate >= 0.9 ? 'A' : 'That is a'}${triesText(a.now.winRate, a.now.avgFight).slice(1)}${ctx.state.autoRetryUnlocked && a.now.winRate < 0.9 ? ', so leave it on Auto Retry' : ''}.${a.now.winRate < 0.5 ? ' Bad luck can take three times that. A lost try costs only time.' : ''} Don't Redraw first: that resets your ATK and HP.` };
 }
 
 // Meditation (`openMeditation` in the game) buffs your own stats, picked at random from the stats
@@ -2513,7 +2605,7 @@ let medGain = { key: null, base: 0, gain: {} };
 // (your stats now, early in a run, at that ATK multiple can win 0%, and every gain reads 0).
 function meditationPick(ctx, sk, u, fightAt, P = ctx.P) {
   if (!ctx.state.preBattleMeditationUnlocked || !fightAt) return null;
-  // Measured where a buff visibly moves the odds (about 1 win in 5), like the sketch scores; at a
+  // Measured where a buff visibly moves the odds (1 win in 10 or more), like the sketch scores; at a
   // 2% target every gain is lost in the noise and nothing gets recommended.
   const retry = scoringTarget(ctx, sk, u, P, fightAt);
   const gold = 1 + (15 + num(ctx.fund.meditationGoldZoneBonus)) / 100;
@@ -2559,18 +2651,7 @@ function universeNeeds(ctx) {
   const key = `${u.id}|${ctx.redrawCount}|${(ctx.state.availableSketches || []).length}`;
   if (planMemo.key === key && ctx.now - planMemo.at < 180000) return planMemo.value;
   const homeLevel = ctx.state.gameMode === 'standard' ? Number(ctx.mv.homeArtistDifficulty) || 0 : 0;
-  const artistStats = u.artistStats ? artistAt(u.artistStats, homeLevel) : null;
   const quick = { runs: 30 };
-  const artist = artistStats ? (() => {
-    const sk = { id: `artist:${u.id}`, stats: artistStats };
-    const run = (P) => simulate(P, sk, u, ctx.ta, { ...quick, raw: true });
-    const now = run(ctx.P);
-    const out = { stats: artistStats, now, need: now.winRate >= 0.9 ? null : statsNeeded(ctx.P, (P) => run(P).winRate),
-      retry: now.winRate >= 0.9 ? null : retryTarget(ctx, sk, u) };
-    out.sk = sk;
-    out.P = ctx.P; // the stats the target was found at (this is memoized across readings)
-    return out;
-  })() : null;
   // Sketches still paying the tool currency, with what one victory pays and what beating them takes.
   const tool = artistTool(ctx);
   const payers = [];
@@ -2593,12 +2674,19 @@ function universeNeeds(ctx) {
     const top = payers.find((p) => p.winRate < 0.05);
     if (top) top.long = longShot(ctx.P, top.sketch, u, ctx.ta, { budgetMs: 800, maxRuns: 20000 });
   }
-  const value = { artist, tool, payers, homeLevel };
+  const value = { tool, payers, homeLevel };
   planMemo = { key, at: ctx.now, value };
   return value;
 }
 
-const multText = (n) => (n.atk > 1 ? `ATK ×${n.atk}` : '') + (n.atk > 1 && n.hp > 1 ? ' and ' : '') + (n.hp > 1 ? `HP ×${n.hp}` : '');
+const mx = (x) => (x < 10 ? Number(x.toFixed(1)) : Math.round(x));
+const multText = (n) => (n.atk > 1 ? `ATK ×${mx(n.atk)}` : '') + (n.atk > 1 && n.hp > 1 ? ' and ' : '') + (n.hp > 1 ? `HP ×${mx(n.hp)}` : '');
+
+// The Artist target as multiples of your stats now.
+function toArtist(ctx, a) {
+  const atk = Math.max(1, a.at.atk / Math.max(1, num(ctx.P.attack))), hp = Math.max(1, a.at.hp / Math.max(1, num(ctx.P.maxHp)));
+  return { atk, hp, cost: Math.log10(atk) + Math.log10(hp) };
+}
 
 function universePlan(ctx) {
   const u = ctx.universe;
@@ -2704,23 +2792,22 @@ function universePlan(ctx) {
     }
   }
   // Step 2: the Artist fight.
-  if (need.artist) {
-    const a = need.artist;
-    const pct = Math.round(a.now.winRate * 100);
-    const why = blockers(ctx, { id: '__artist', stats: a.stats }, a.stats);
+  const a = artistOdds(ctx);
+  const best = a && a.at ? `ATK ${fmt(a.at.atk)} and HP ${fmt(a.at.hp)}` : null;
+  if (a) {
+    const why = blockers(ctx, { id: '__artist', stats: a.sk.stats }, a.sk.stats);
     if (a.now.winRate >= 0.9) {
-      items.push({ kind: 'ok', text: `${step++}. The Artist: you would win ${pct}% now${need.homeLevel ? ` (difficulty ${need.homeLevel})` : ''}.`, sub: `Fight lasts ~${fmtSecs(a.now.ttk)}.` });
+      items.push({ kind: 'ok', text: `${step++}. The Artist: you would win ${oddsText(a.now.winRate)} now${need.homeLevel ? ` (difficulty ${need.homeLevel})` : ''}.`, sub: `Fight lasts ~${fmtSecs(a.now.avgFight)}.` });
     } else {
-      let retryItem = null;
-      if (a.retry && (!a.need || a.retry.cost < Math.log10(a.need.atk) + Math.log10(a.need.hp))) {
-        const tries = Math.ceil(1 / a.retry.winRate);
-        retryItem = { kind: 'focus', text: `Fight it at ${multText(a.retry)}: about ${Math.round(a.retry.winRate * 100)}% a try`,
-          sub: `That is ATK ${fmt(ctx.P.attack * a.retry.atk)} and HP ${fmt(ctx.P.maxHp * a.retry.hp)} (now ${fmt(ctx.P.attack)} and ${fmt(ctx.P.maxHp)}). About ${tries} tries, ~${fmtSecs(tries * a.retry.avgFight)} of fighting${ctx.state.autoRetryUnlocked ? '; Auto Retry should repeat it for you' : ''}. A try costs nothing, so you don't need 90%. Below it the odds fall off fast.` };
+      const beats = why.length ? ` What beats you: ${why.slice(0, 3).join('; ')}.` : '';
+      if (a.enough) {
+        items.push({ kind: a.unlocked ? 'do' : 'ok', text: `${step++}. The Artist: ${oddsText(a.now.winRate)} a try now, which is enough.${a.unlocked ? ' Fight it.' : ''}`,
+          sub: `That is ${triesText(a.now.winRate, a.now.avgFight)}${ctx.state.autoRetryUnlocked ? ' with Auto Retry' : ''}. A lost try costs only time.${beats}` });
+      } else {
+        items.push({ kind: 'locked', text: `${step++}. The Artist: ${oddsText(a.now.winRate)} a try now; ${best ? `fight it from ${best}` : 'even ATK ×30 and HP ×10 of your best run is not enough'}.`,
+          sub: `${best ? `That wins about ${oddsText(a.target.winRate)} a try, enough${ctx.state.autoRetryUnlocked ? ' on Auto Retry' : ''}: ${triesText(a.target.winRate, a.target.avgFight)}. You have ATK ${fmt(ctx.P.attack)} and HP ${fmt(ctx.P.maxHp)} now; your best run here had ${fmt(a.PP.attack)} and ${fmt(a.PP.maxHp)}${a.target.atk > 1 || a.target.hp > 1 ? `, so it takes ${multText(a.target)} of that` : ''}.` : 'It needs a specific counter.'}${beats}` });
       }
-      items.push({ kind: 'locked', text: `${step++}. The Artist: you win ${pct}% now; ${a.need ? `${multText(a.need)} wins ${Math.round(a.need.winRate * 100)}%` : 'even ATK ×10000 is not enough'}.`,
-        sub: `${a.need ? `Time to those stats: ${etaText(a.need)}. ` : ''}${why.length ? `What beats you: ${why.slice(0, 3).join('; ')}.` : `You last ~${fmtSecs(a.now.ttd)}.`}` });
-      if (retryItem) items.push(retryItem);
-      const md = a.retry ? meditationPick(ctx, a.sk || { id: `artist:${u.id}`, stats: a.stats }, u, a.retry, a.P || ctx.P) : null;
+      const md = a.target ? meditationPick(ctx, a.sk, u, a.target, a.PP) : null;
       if (md && md.top.length) {
         const pct = (x) => `${(x * 100).toFixed(1)}%`;
         const statList = md.top.slice(0, 3).map(([k, g]) => `${camelWords(k)} (${pct(md.base)} → ${pct(md.base + g)})`).join(', ');
@@ -2738,10 +2825,10 @@ function universePlan(ctx) {
     }
   }
   // The bottleneck: the hardest stat target in the chain.
-  const targets = [...need.payers.filter((p) => p.need).slice(0, 1).map((p) => ({ what: p.name, n: p.need })), ...(need.artist && (need.artist.retry || need.artist.need) ? [{ what: 'the Artist', n: need.artist.retry && (!need.artist.need || need.artist.retry.cost < Math.log10(need.artist.need.atk) + Math.log10(need.artist.need.hp)) ? need.artist.retry : need.artist.need }] : [])];
+  const targets = [...need.payers.filter((p) => p.need).slice(0, 1).map((p) => ({ what: p.name, n: p.need })), ...(a && a.at && !a.enough ? [{ what: 'the Artist', at: best, n: toArtist(ctx, a) }] : [])];
   if (targets.length) {
     const hard = targets.sort((x, y) => y.n.cost - x.n.cost)[0];
-    items.push({ kind: 'focus', text: `Bottleneck: ${multText(hard.n)} (for ${hard.what}).`,
+    items.push({ kind: 'focus', text: `Bottleneck: ${hard.at || multText(hard.n)} (for ${hard.what}).`,
       sub: `Everything else follows from that. Grow ATK and HP: Shop upgrades during the run, sketches that give ATK or HP, new Glossary entries, and the Skills below. ${etaText(hard.n).replace(/^./, (c) => c.toUpperCase())}.` });
   }
   return items;
@@ -2891,7 +2978,7 @@ let beatMemo = { key: null, value: null };
 let valueMemo = { key: null, value: null };
 let valueDone = null; // the last fully measured set, used while a new one is measured
 // Kept on disk by main.js, so a restart uses the last set at once instead of the stat-share guess.
-const CACHE_VERSION = 3; // 1 could hold a flat set (all scores ~0); 2 was measured without the stats' base values
+const CACHE_VERSION = 4; // 1 could hold a flat set (all scores ~0); 2 was measured without the stats' base values; 3 far past the odds you fight at
 function getArtistCache() { return valueDone ? { version: CACHE_VERSION, universe: valueDone.universe, value: valueDone.value } : null; }
 function setArtistCache(c) {
   if (c && c.version === CACHE_VERSION && c.universe && c.value && c.value.pts) {
@@ -3001,18 +3088,19 @@ function artistValues(ctx, rows, eff) {
   return v;
 }
 
-// The ATK (and HP) multiple of your best run to score sketches at: the first that wins about a
-// fifth of the time, so each sketch's rewards move the odds visibly. At least the fight target.
+// The ATK (and HP) multiple of your best run to score sketches at: the first that wins 10% or more,
+// close to where you would really fight it but with odds that move visibly with each sketch's
+// rewards. At least the fight target.
 const scoreTargets = new Map();
 function scoringTarget(ctx, sk, u, PP, retry) {
   const key = [u.id, Math.round(lg(PP.attack) * 20), Math.round(lg(PP.maxHp) * 20), retry.atk, retry.hp].join('|');
   if (scoreTargets.has(key)) return scoreTargets.get(key);
   let pick = { atk: retry.atk, hp: retry.hp };
-  for (const a of [1, 1.5, 2, 3, 4, 5, 6, 7, 8, 10, 12, 15, 20, 25, 30, 40, 50, 70, 100]) {
+  for (const a of [1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 2.75, 3, 3.5, 4, 5, 6, 7, 8, 10, 12, 15, 20, 25, 30, 40, 50, 70, 100]) {
     if (a < retry.atk) continue;
     pick = { atk: a, hp: retry.hp };
     const w = longShot({ ...PP, attack: (PP.attack || 0) * a, maxHp: (PP.maxHp || 0) * retry.hp }, sk, u, ctx.ta, { budgetMs: 1e9, maxRuns: 300, raw: true }).winRate;
-    if (w >= 0.2) break;
+    if (w >= 0.1) break;
   }
   if (scoreTargets.size > 8) scoreTargets.delete(scoreTargets.keys().next().value);
   scoreTargets.set(key, pick);
@@ -3428,12 +3516,77 @@ function conceptNow(ctx, id) {
 // The Artist out of reach this run: even your best run here wins under the retry goal (2% a try
 // with Auto Retry) without more ATK or HP. Then a run is for QE, which buys the ATK and HP.
 function conceptMode(ctx) {
-  const u = ctx.universe;
-  if (!u || !u.artistStats || ctx.mv.currentUniverseArtistDefeated) return null;
-  const homeLevel = ctx.state.gameMode === 'standard' ? Number(ctx.mv.homeArtistDifficulty) || 0 : 0;
-  const sk = { id: `artist:${u.id}`, stats: artistAt(u.artistStats, homeLevel) };
-  const retry = retryTarget(ctx, sk, u, planStats(ctx));
-  return !retry || retry.atk > 1 || retry.hp > 1 ? { retry } : null;
+  const a = artistOdds(ctx);
+  if (!a || a.enough) return null;
+  return !a.target || a.target.atk > 1 || a.target.hp > 1 ? { retry: a.target, at: a.at } : null;
+}
+
+// How far each currency's milestones can get in this run. A run's board is fixed at the Redraw
+// (first wins only take sketches away), so this is known from the first minute: what the run makes
+// outside battles, plus every remaining win on the sketches here you can beat by your best run's stats.
+function runCeiling(ctx) {
+  const PP = planStats(ctx);
+  const runWins = ctx.state.sketchRunVictories || {};
+  const known = new Map(ctx.fights.map((f) => [f.id, f.winRate]));
+  const beatMemo2 = new Map();
+  const canBeat = (id) => {
+    if (num(runWins[id]) > 0) return true;
+    if (!beatMemo2.has(id)) beatMemo2.set(id, Math.max(known.get(id) || 0, estimateFight(PP, asFought(ctx.state, ctx.info.get(id)), ctx.universe, ctx.ta).winRate) >= 0.1);
+    return beatMemo2.get(id);
+  };
+  const rows = [];
+  for (const c of conceptList(ctx)) {
+    const next = ctx.thresholds[c.milestone];
+    // Well into a run its own rate says more than the last run's total.
+    const eta = next !== undefined && c.earnedLog > -Infinity ? etaMinutes(ctx, c.currency, next) : null;
+    const slow = ctx.runMinutes >= REAL_RUN_MIN && (eta === null || eta > 24 * 60);
+    const out = nonBattleLog(ctx, c);
+    if (out === Infinity && !slow) continue; // the chain gets it past Milestone 4 without battles
+    let pay = -Infinity;
+    const payers = [];
+    for (const id of ctx.state.availableSketches || []) {
+      const x = ctx.info.get(id);
+      const from = num(runWins[id]);
+      if (!x || from >= ctx.maxVictories) continue;
+      const l = conceptRunLog(ctx, x, c.currency, from);
+      if (l === -Infinity || !canBeat(id)) continue;
+      pay = addLog(pay, l);
+      payers.push({ id, l });
+    }
+    const gen = conceptGenLog(ctx, c.currency);
+    const base = Math.max(c.earnedLog, slow ? -Infinity : out);
+    const total = addLog(base, pay > -Infinity ? pay + gen : pay);
+    const top = Math.max(c.milestone, conceptQe(ctx, total).level);
+    const own = Math.max(c.milestone, conceptQe(ctx, base).level);
+    rows.push({ c, top, own, total, nextLog: ctx.thresholds[top], payers: payers.sort((p, q) => q.l - p.l).slice(0, 2).map((p) => p.id) });
+  }
+  return rows;
+}
+
+function runCeilingItem(ctx) {
+  // Done at M4 (M5 is 10^20 further) says nothing; nor does Photon or Gold Leaf with nothing here.
+  const rows = runCeiling(ctx).filter((r) => (r.top > 0 || r.c.index <= 7) && !(r.top >= 4 && r.top === r.c.milestone));
+  if (!rows.length) return null;
+  const plan = ctx.conceptPlan ? ctx.conceptPlan.qe.per : {};
+  const list = (xs) => xs.map((r) => `${r.c.currency} M${r.top}`).join(', ');
+  const one = (r) => {
+    const cur = r.c.currency;
+    const to = r.top > r.c.milestone;
+    const from = r.top > r.own && r.payers.length ? ` from ${r.payers.map((id) => sketchName(ctx, id)).join(' and ')}` : '';
+    const past = r.nextLog !== undefined ? ` M${r.top + 1} needs ${fmtLog(r.nextLog)} and this run gets to about ${r.total > -Infinity ? fmtLog(r.total) : 'none'}.` : '';
+    return `${cur}: ${to ? `M${r.c.milestone} now, M${r.top} still to come${from}.` : r.top ? `M${r.top}, as far as it goes this run.` : 'nothing here you can beat pays enough for M1.'}${past}`;
+  };
+  // Milestones a run with the guarantees above would add over this one.
+  const more = rows.filter((r) => (plan[r.c.currency] || {}).level > r.top);
+  const toCome = rows.filter((r) => r.top > r.c.milestone);
+  const early = ctx.runMinutes < 20;
+  const verdict = more.length
+    ? ` With the guarantees above, a new run would reach ${more.map((r) => `${r.c.currency} M${plan[r.c.currency].level}`).join(', ')}${early ? ', so set them and Redraw now, before putting time into this one' : toCome.length ? ', but finish what is still to come here first' : ', so set them for your next Redraw'}.`
+    : toCome.length ? ' Your guarantees would not do better, so this run is worth playing out.'
+      : ' Nothing more to wait for on milestones: from here the run only adds QE by running.';
+  ctx.weakStart = more.length && early ? more.map((r) => `${r.c.currency} M${plan[r.c.currency].level} instead of M${r.top}`).join(', ') : null;
+  return { kind: more.length && (early || !toCome.length) ? 'warn' : toCome.length ? 'tip' : 'note', text: `This run tops out at ${list(rows.filter((r) => r.top > 0)) || 'no battle-paid milestones'}`,
+    sub: `Known from the start, because the board is fixed when you Redraw (first wins only take sketches away). ${rows.map(one).join(' ')}${verdict}` };
 }
 
 // Built once per analysis: "Do now" reads the Reward Booster picks it leaves on ctx.boosterPicks.
@@ -3517,7 +3670,7 @@ function beatEveryRunItems(ctx) {
     ctx.conceptPlan = { ids: set, qe: now, mode: cm };
   }
   if (cm) {
-    const reach = cm.retry ? `ATK ×${cm.retry.atk}${cm.retry.hp > 1 ? ` and HP ×${cm.retry.hp}` : ''} of your best run` : 'far more than your best run';
+    const reach = cm.retry ? `${multText(cm.retry)} of your best run (ATK ${fmt(cm.at.atk)}, HP ${fmt(cm.at.hp)}) for about ${oddsText(cm.retry.winRate)} a try` : 'far more than your best run';
     items.push({ kind: 'note', text: 'This run is for QE: the Artist needs more than your best run',
       sub: `Beating it takes ${reach}, which comes from QE skills. So guarantees, boosters and the kill plan go first for Concept milestones (each step from M2 is ×1000 QE, and every Redraw starts them over from M0), then for the Artist.` });
   }
@@ -3558,28 +3711,8 @@ function beatEveryRunItems(ctx) {
       text: add.length ? `Guaranteed ${label} (${slots}): add ${add.map((p) => p.name).join(', ')}` : `Guaranteed ${label} (${slots}): already right`,
       sub: `${drop.length ? `Drop ${drop.join(', ')}. ` : ''}The ${slots}: ${[...picks.map((p) => (conceptWhy.has(p.id) ? `${p.name} (for QE: ${conceptWhy.get(p.id).join(', ')})` : rowText(p))), ...kept.map((id) => `${sketchName(ctx, id)} (keep: nothing better you can guarantee)`)].join('; ')}. ${conceptPicks[rar].length ? 'The QE picks count a full run of their wins, together. ' : ''}${conceptPicks[rar].some((p) => wrongIds.has(p.id)) ? `${conceptPicks[rar].filter((p) => wrongIds.has(p.id)).map((p) => p.name).join(' and ')} ${conceptPicks[rar].filter((p) => wrongIds.has(p.id)).length > 1 ? 'pay' : 'pays'} that only with your reward presets in the order the Presets tab shows (see Do now). ` : ''}${weightsNote(W, measuring)} Once set, these stay: a change is only suggested for another milestone${W ? ` or ${Math.round(SWAP_GAIN * 100)}+ points` : ''}. Only sketches beaten in this universe can be guaranteed; the picks apply from your next Redraw.` });
   }
-  // Concepts whose next milestone is within reach (under 10,000× to go) but nothing left in this
-  // run that you can beat pays them: the run stalls there, the way Acrylic did.
-  const stalled = [];
-  for (const c of conceptList(ctx)) {
-    const next = ctx.thresholds[c.milestone];
-    if (next === undefined || c.earnedLog >= next - 1e-9 || (c.earnedLog === -Infinity ? c.milestone > 0 : next - c.earnedLog > 4)) continue;
-    // Anything in the run that still pays it counts, beatable now or later in the run.
-    const runWins = ctx.state.sketchRunVictories || {};
-    const payers = (ctx.state.availableSketches || []).filter((id) => ctx.info.has(id) && num(runWins[id]) < ctx.maxVictories && rewardLog(ctx, ctx.info.get(id), c.currency) > -Infinity);
-    if (payers.length && addLog(c.earnedLog, conceptOthersLog(ctx, c.currency, null)) >= next - 1e-9) continue;
-    // The guarantees fix it only if their run of wins gets past this milestone again.
-    const reaches = ctx.conceptPlan && (ctx.conceptPlan.qe.per[c.currency] || {}).level > c.milestone;
-    const fix = reaches ? ctx.conceptPlan.ids.filter((id) => conceptRunLog(ctx, ctx.info.get(id), c.currency, 0, true) > -Infinity) : [];
-    if (c.earnedLog === -Infinity && !fix.length) continue; // nothing you can guarantee pays it either
-    const eta = etaMinutes(ctx, c.currency, next);
-    stalled.push({ c, next, eta, fix });
-  }
-  if (stalled.length) {
-    const one = (x) => `${x.c.currency} M${x.c.milestone} → M${x.c.milestone + 1} (${x.c.milestone === 0 ? 'switches its link on' : `×${fmtLog(milestoneStepLog(x.c.milestone + 1))} QE`}) at ${fmtLog(x.c.earnedLog)} of ${fmtLog(x.next)}, ${x.eta === Infinity || x.eta === null ? 'with nothing adding to it' : x.eta > OUT_OF_REACH_MIN ? 'out of reach in this run' : `~${fmtSecs(x.eta * 60)} without battles`}${x.fix.length ? `; from your next Redraw ${x.fix.map((id) => sketchName(ctx, id)).join(' and ')} ${x.fix.length > 1 ? 'pay' : 'pays'} past it` : `; no Rough or Frame you can guarantee pays enough for it, so it comes from what else spawns`}`;
-    items.push({ kind: 'warn', text: `This run can't pay enough ${stalled.map((x) => x.c.currency).join(' or ')}`,
-      sub: `Even every remaining win on the sketches here that pay ${stalled.length > 1 ? 'them' : 'it'} falls short: ${stalled.map(one).join('. ')}. A Redraw with the guarantees above starts them over from a run that pays them; waiting only helps if the time shown is short.` });
-  }
+  const ceiling = runCeilingItem(ctx);
+  if (ceiling) items.push(ceiling);
   // Worth guaranteeing but not allowed yet.
   const para = blocked.filter((r) => PARAGON_CHAIN.includes(r.id));
   const fresh = blocked.filter((r) => !PARAGON_CHAIN.includes(r.id) && r.statValue > 0).sort((x, y) => y.value - x.value).slice(0, 6);
@@ -3818,7 +3951,43 @@ function killPlanInputs(state, data, history = []) {
     }
     return null;
   };
-  return { chances, tool, values, concepts, need, softcap: softcapText(ctx, softcap, tool) };
+  return { chances, tool, values, concepts, need, growth: runGrowth(ctx), softcap: artistSoftcapText(ctx) || softcapText(ctx, softcap, tool) };
+}
+
+// What a sketch's full run of rewards adds to this run's ATK and HP, on top of `added` (battle ATK
+// and HP the plan's earlier kills bring): { atk, hp } multiples and what they are worth in points.
+// The Artist scores alone can't say: they start from your best run's stats, so the sketches a run
+// needs to get there (Chunky Norris took HP from 0.9M to 17M) hardly move them and looked like junk.
+const GROW_ATK = 0.3, GROW_HP = 0.15; // points per ×10 of ATK and of HP
+function runGrowth(ctx) {
+  const base = (k) => num(((ctx.data.statTable || []).find((r) => r.key === k) || {}).base);
+  const mult = num(((ctx.universe && ctx.universe.constraints) || {}).statRewardMultiplier) || 1;
+  const eff = decaySum(ctx.maxVictories || 190, Number(ctx.fund.rewardDecay) || 1) * mult;
+  const best = planStats(ctx);
+  const now = {}, floor = {};
+  for (const k of ['attack', 'maxHp']) {
+    now[k] = Math.max(1, base(k) + num((ctx.state.battleStats || {})[k]));
+    // Early in a run anything multiplies next to nothing; count from 5% of what your best run had.
+    floor[k] = 0.05 * now[k] * Math.max(1, num(best[k]) / Math.max(1, num(ctx.P[k])));
+  }
+  return (id, added = {}) => {
+    const x = ctx.info.get(id);
+    const by = (k) => (x.statRewards || []).filter((r) => r.stat === k && r.amount > 0).reduce((t, r) => t + r.amount * eff, 0);
+    const gain = { attack: by('attack'), maxHp: by('maxHp') };
+    const rise = (k, from) => Math.log10(1 + gain[k] / from);
+    const at = (k) => now[k] + (added[k] || 0);
+    return { gain, atk: Math.pow(10, rise('attack', at('attack'))), hp: Math.pow(10, rise('maxHp', at('maxHp'))),
+      pts: GROW_ATK * rise('attack', Math.max(at('attack'), floor.attack)) + GROW_HP * rise('maxHp', Math.max(at('maxHp'), floor.maxHp)) };
+  };
+}
+
+// The same line while the Artist can be beaten in this run, or nearly: no Redraw.
+function artistSoftcapText(ctx) {
+  let a = null;
+  try { a = artistOdds(ctx); } catch { /* the usual line */ }
+  if (!a || !(a.ready || a.nearHours !== null)) return null;
+  const r = redrawAdvice(ctx);
+  return r.hold ? { text: r.headline, sub: r.sub } : null;
 }
 
 // The kill plan's "Redraw at" line, as text.

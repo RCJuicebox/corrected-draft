@@ -24,6 +24,7 @@ const READY = 0.9; // win chance treated as a sure kill
 const TRY = 0.02; // below READY but at least this: worth attempts once the sure kills are done (a loss costs only time)
 const WORTH_STATS = 0.03; // value below this is junk (about +3% ATK equivalent)
 const WORTH_SIM = 0.05; // in Artist win-rate points: below 5 is within the simulation's noise
+const FILL = 0.002; // least worth of a sure kill taken once the ones worth having are done
 const TOOL_SOURCE = 100; // a sketch whose one win buys the Artist tool
 
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
@@ -61,12 +62,20 @@ function killPlan(state, data, inputs) {
   const battle = state.battleStats || {};
   const gloss = Math.max(1, num(state.glossaryMultiplier));
   const valueMemo = new Map();
+  const added = { attack: 0, maxHp: 0 }; // battle ATK and HP the planned kills bring
   // With `inputs.values` (strategy's Artist simulation), worth is in win-rate points at the
   // Artist fight target: what a full run of the sketch's rewards adds. Shares of current battle
   // stats overrate anything you have little of early in a run (2,500 Armor next to 190).
   const sim = inputs.values || null;
   const WORTH = sim ? WORTH_SIM : WORTH_STATS;
+  // Plus what it does for this run's own ATK and HP (`inputs.growth`), which shrinks as the plan's
+  // earlier kills bring some.
+  const grow = (id) => (sim && inputs.growth ? inputs.growth(id, added) : null);
   const value = (id) => {
+    const b = baseValue(id), g = grow(id);
+    return g ? { ...b, v: b.v + g.pts } : b;
+  };
+  const baseValue = (id) => {
     if (valueMemo.has(id)) return valueMemo.get(id);
     const s = info.get(id);
     let v = 0;
@@ -98,9 +107,9 @@ function killPlan(state, data, inputs) {
   };
   const describe = (id) => {
     const s = info.get(id);
-    const val = value(id);
+    const val = value(id), g = grow(id);
     return {
-      id, name: s.name, rarity: s.rarity,
+      id, name: s.name, rarity: s.rarity, raises: g ? { atk: g.atk, hp: g.hp } : null,
       gains: (s.statRewards || []).map((g) => ({ stat: g.stat, amount: g.amount })),
       value: val.v, isNew: val.why.includes('new'), toolSource: val.why.includes('tool'), qe: val.why.filter((w) => / M\d+$/.test(w)),
       chance: typeof chances[id] === 'number' ? chances[id] : null,
@@ -123,6 +132,14 @@ function killPlan(state, data, inputs) {
     let last = -1;
     listed.forEach((id, i) => { if ((winsForWindow[id] || 0) > 0) last = i; });
     return { listed, end: Math.min(listed.length, last + 1 + lookahead), last };
+  };
+  // Whether this run can still get to a sketch: you have a chance at it, or would with more ATK and
+  // HP. One that needs something else is not worth protecting.
+  const reachMemo = new Map();
+  const reachable = (id) => {
+    if ((chances[id] || 0) >= TRY || !inputs.need) return true;
+    if (!reachMemo.has(id)) reachMemo.set(id, inputs.need(id) !== null);
+    return reachMemo.get(id);
   };
   const maxWins = num(fund.maxVictories) || 190;
   const stillPaying = available.some((id) => (runWins[id] || 0) > 0 && runWins[id] < maxWins);
@@ -193,6 +210,17 @@ function killPlan(state, data, inputs) {
       }
     }
     if (!best) {
+      // The big ones are done. A sure win that still adds something costs only time, so take those
+      // too, most first, unless its first win would remove something worth more.
+      for (const id of open) {
+        const { gone } = cost(id);
+        const gain = value(id).v;
+        const c = gone && reachable(gone) ? value(gone).v : 0;
+        if (gain < FILL || gain <= c) continue;
+        if (!best || gain - c > best.net) best = { id, gone, net: gain - c, kind: 'fill' };
+      }
+    }
+    if (!best) {
       // Long shots, last: losses cost nothing but time, so any real chance beats leaving it. The
       // most worth per attempt first.
       for (const id of pool) {
@@ -208,6 +236,8 @@ function killPlan(state, data, inputs) {
     if (!best) break;
     held.delete(best.id);
     steps.push({ ...describe(best.id), kind: best.kind, removes: best.gone ? describe(best.gone) : null, reveals: best.reveals || 0, frees: best.frees ? info.get(best.frees).name : null });
+    const g = grow(best.id);
+    if (g) { added.attack += g.gain.attack; added.maxHp += g.gain.maxHp; }
     wins[best.id] = 1;
     winsForWindow[best.id] = 1;
     if (best.gone) pool = pool.filter((id) => id !== best.gone);
@@ -239,13 +269,19 @@ function killPlan(state, data, inputs) {
   const label = (p) => (p === null || p === undefined ? 'unset' : p === 0 ? 'X' : String(p));
   // A long shot only goes to 1 when it is the next thing to fight, one at a time: at the same
   // number it would take turns away from the sure kills.
-  const next = steps.find((s) => s.kind !== 'try') ? steps.filter((s) => s.kind !== 'try') : stillPaying ? [] : steps.slice(0, 1);
+  // Fills go to 1 a few at a time too, once nothing better is planned.
+  const main = steps.filter((s) => s.kind !== 'try' && s.kind !== 'fill');
+  const fills = steps.filter((s) => s.kind === 'fill');
+  // One kill that doubles your ATK or HP goes alone: on a tie the game fights the earliest in the
+  // Gallery, which would leave it for last, and the rest go faster after it.
+  const lead = main.length && main[0].raises && Math.max(main[0].raises.atk, main[0].raises.hp) >= 2 ? main[0] : null;
+  const next = lead ? [lead] : main.length ? main : fills.length ? fills.slice(0, 5) : stillPaying ? [] : steps.slice(0, 1);
   const changes = next.filter((s) => priorities[s.id] !== 1)
     .map((s) => ({ id: s.id, name: info.get(s.id).name, rarity: info.get(s.id).rarity, from: label(priorities[s.id]), to: '1', hidden: hidden.has(s.id) }));
 
   return {
     steps, holds, later: later.map((l) => ({ ...l, atRisk: rarityThreat(l, steps) })), junkCount: junk.length,
-    changes, stillPaying, maxPriority, tool: tool ? { cur: tool.cur, brush: tool.brush } : null, softcap: inputs.softcap || null,
+    changes, lead: lead ? lead.id : null, stillPaying, maxPriority, tool: tool ? { cur: tool.cur, brush: tool.brush } : null, softcap: inputs.softcap || null,
     unbeaten: unbeaten.length, measuring: sim ? sim.left : 0, scored: sim ? 'artist' : 'stats', worth: WORTH,
   };
 }
