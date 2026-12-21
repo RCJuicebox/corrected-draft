@@ -1,7 +1,7 @@
 {
   "name": "corrected-draft",
   "productName": "Corrected Draft",
-  "version": "0.7.22",
+  "version": "0.7.23",
   "description": "Always-on-top companion card for Rejected Draft: Pop Critique answers, strategy, brushes and more",
   "author": "RCJuicebox",
   "main": "src/main.js",
