@@ -5,6 +5,7 @@
 //   npm run selftest -- --quick  a sample of artworks only
 
 const { app, BrowserWindow, nativeImage } = require('electron');
+const fs = require('fs');
 const path = require('path');
 const { pathToFileURL } = require('url');
 const Matcher = require('../src/matcher');
@@ -47,7 +48,17 @@ function subsample420(frame, phase) {
 }
 
 async function run() {
-  const { records, refs, artDir, notes, questions } = loadData();
+  const { records, refs, artDir, notes, questions, strategyData } = loadData();
+  // Everything the advice reads from the game data has to be in what the app hands it: a missing
+  // table is skipped without an error, and the advice is quietly wrong.
+  const dataGaps = [];
+  for (const f of ['strategy', 'combat', 'redraw', 'killplan']) {
+    const src = fs.readFileSync(path.join(__dirname, '..', 'src', `${f}.js`), 'utf8');
+    for (const [, k] of src.matchAll(/\bdata\.([a-zA-Z]\w*)/g)) {
+      const v = strategyData[k];
+      if (k !== 'statDefs' && !dataGaps.includes(k) && (!v || (Array.isArray(v) ? !v.length : !Object.keys(v).length))) dataGaps.push(k);
+    }
+  }
   const questionTypes = Object.keys(questions);
   let questionChecks = 0, questionMisses = 0, checks = 0;
   for (const note of notes) console.log(`Note: ${note}`);
@@ -145,8 +156,9 @@ async function run() {
   console.log(`Passed ${passed}, failed ${failures.length}; lowest passing score ${minScore.toFixed(3)}; resolved via lookalike ${ambiguous}; slowest frame ${slowest.toFixed(0)} ms`);
   console.log(`Questions read correctly: ${questionChecks - questionMisses} of ${questionChecks}`);
   console.log(`Negative screens: ${negatives.join('; ')}`);
+  console.log(`Game data given to the advice: ${dataGaps.length ? `MISSING ${dataGaps.join(', ')}` : 'complete'}`);
   for (const f of failures.slice(0, 40)) console.log(`  FAIL ${f}`);
-  return failures.length ? 1 : 0;
+  return failures.length || dataGaps.length ? 1 : 0;
 }
 
 app.whenReady().then(async () => {

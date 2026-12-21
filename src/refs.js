@@ -110,6 +110,8 @@ function loadData() {
     // Used only by the Strategy tab, in the main process.
     strategyData: {
       sketchInfo: data.sketchInfo || [],
+      statTable: data.statTable || [],
+      tools: data.tools || [],
       milestonesLog10: data.milestonesLog10 || [],
       currencyOrder: data.currencyOrder || [],
       skills: data.skills || [],
