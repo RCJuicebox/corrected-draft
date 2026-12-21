@@ -768,10 +768,18 @@ function doNow(ctx) {
     const allowed = 1 + (Number(fund.rewardBoosterUses) || 0);
     const used = (state.boostedSketchIds || []).length;
     if (used < allowed) {
-      const t = bestBoosterTarget(ctx);
+      // The Every run picks (guaranteed sketches worth the most, or crossing a Concept milestone),
+      // the ones not boosted or beaten yet; else the first unbeaten sketch paying the target.
+      try { beatEveryRun(ctx); } catch { /* falls back below */ }
+      const runWins = state.sketchRunVictories || {};
+      const boosted = state.boostedSketchIds || [];
+      const open = (ctx.boosterPicks || []).filter((p) => !boosted.includes(p.id) && !(num(runWins[p.id]) > 0)).slice(0, allowed - used);
+      const pct = fund.rewardBoosterEffect || 50;
+      const t = open.length ? null : bestBoosterTarget(ctx);
       items.push({ kind: 'do', text: `Reward Booster unused (${allowed - used} left this Redraw).`,
-        sub: t ? `Put it on ${t.name} before its first win (pays ${rewardText(t)}). It boosts future wins by +${fund.rewardBoosterEffect || 50}%.`
-          : 'Use it on a sketch you can beat before its first win; it only boosts future wins.' });
+        sub: open.length ? `Put it on ${open.map((p) => p.name).join(' and ')} before ${open.length > 1 ? 'their' : 'its'} first win: ${open.length > 1 ? 'they are' : 'it is'} the guaranteed ${open.length > 1 ? 'sketches' : 'sketch'} worth the most (see Every run). It boosts future wins by +${pct}%.`
+          : t ? `Put it on ${t.name} before its first win (pays ${rewardText(t)}). It boosts future wins by +${pct}%.`
+            : 'Use it on a sketch you can beat before its first win; it only boosts future wins.' });
     }
   }
   const skips = Math.floor(Number(state.timeSkipCharges) || 0);
@@ -3309,7 +3317,12 @@ function conceptMode(ctx) {
   return !retry || retry.atk > 1 || retry.hp > 1 ? { retry } : null;
 }
 
+// Built once per analysis: "Do now" reads the Reward Booster picks it leaves on ctx.boosterPicks.
 function beatEveryRun(ctx) {
+  if (!ctx.everyRunItems) ctx.everyRunItems = beatEveryRunItems(ctx);
+  return ctx.everyRunItems;
+}
+function beatEveryRunItems(ctx) {
   const u = ctx.universe;
   if (!u || ctx.mv.currentUniverseArtistDefeated) return [];
   const { rows, payable, weights: W, measuring } = beatCandidates(ctx);
@@ -3446,6 +3459,7 @@ function beatEveryRun(ctx) {
     const pickFrom = (set) => rows.filter((r) => set.has(r.id) && ok(r) && worth(set, r) > 0 && r.chance >= BEATABLE).sort((x, y) => worth(set, y) - worth(set, x)).slice(0, uses);
     const picks = pickFrom(thisRun);
     const next = pickFrom(planned);
+    ctx.boosterPicks = picks;
     if (picks.length) {
       const state = (p) => now.includes(p.id) ? 'boosted' : runWins[p.id] > 0 ? `beaten ${runWins[p.id]}× unboosted` : 'not beaten yet';
       const right = picks.every((p) => now.includes(p.id));

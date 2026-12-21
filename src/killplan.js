@@ -116,12 +116,15 @@ function killPlan(state, data, inputs) {
   const held = new Map();
   const ready = (id) => (chances[id] || 0) >= READY;
   const keep = (id) => value(id).v >= WORTH;
+  const tooCostly = (gain, c) => c >= gain * 0.5 && c >= WORTH;
   const visibleNow = () => {
     const listed = order.filter((id) => pool.includes(id));
     let last = -1;
     listed.forEach((id, i) => { if ((winsForWindow[id] || 0) > 0) last = i; });
     return { listed, end: Math.min(listed.length, last + 1 + lookahead), last };
   };
+  const maxWins = num(fund.maxVictories) || 190;
+  const stillPaying = available.some((id) => (runWins[id] || 0) > 0 && runWins[id] < maxWins);
   for (let guard = 0; guard < 200; guard++) {
     const { listed, end, last } = visibleNow();
     const vis = new Set(listed.slice(0, end));
@@ -131,10 +134,11 @@ function killPlan(state, data, inputs) {
       return { gone, c: gone ? value(gone).v : 0 };
     };
     let best = null;
+    const blocked = []; // worth having and winnable, but held back by what the first win removes
     for (const id of open.filter(keep)) {
       const { gone, c } = cost(id);
       const gain = value(id).v;
-      if (c >= gain * 0.5 && c >= WORTH) { held.set(id, gone); continue; }
+      if (tooCostly(gain, c)) { held.set(id, gone); blocked.push({ id, gone, net: gain - c }); continue; }
       const net = gain - c;
       if (!best || net > best.net) best = { id, gone, net, kind: 'keep' };
     }
@@ -156,9 +160,40 @@ function killPlan(state, data, inputs) {
         }
       }
     }
+    if (!best && blocked.length) {
+      // Every kill worth having would cost something worth having. A junk first win that removes
+      // junk redraws the picks: take the one that frees the most.
+      for (const id of open.filter((x) => !keep(x))) {
+        const { gone, c } = cost(id);
+        if (c >= WORTH) continue;
+        const pool2 = gone ? pool.filter((x) => x !== gone) : pool;
+        const wins2 = { ...wins, [id]: 1 };
+        let score = 0, frees = null, top = 0;
+        for (const b of blocked) {
+          const g2 = removedBy(pool2, wins2, b.id, seed, info);
+          const c2 = g2 ? value(g2).v : 0, gain = value(b.id).v;
+          if (tooCostly(gain, c2)) continue;
+          score += gain - c2;
+          if (gain - c2 > top) { top = gain - c2; frees = b.id; }
+        }
+        if (frees && (!best || score - c > best.score)) best = { id, gone, score: score - c, kind: 'free', frees };
+      }
+      // Otherwise take the loss where the kill is still worth more than what it removes.
+      if (!best) {
+        for (const b of blocked) if (b.net > 0 && (!best || b.net > best.net)) best = { ...b, kind: 'loss' };
+      }
+      // Nothing beaten yet that still pays, so waiting can't raise your stats: take the smallest loss.
+      if (!best && !steps.length && !stillPaying) {
+        for (const id of open) {
+          const { gone, c } = cost(id);
+          const net = value(id).v - c;
+          if (!best || net > best.net) best = { id, gone, net, kind: 'least' };
+        }
+      }
+    }
     if (!best) break;
     held.delete(best.id);
-    steps.push({ ...describe(best.id), kind: best.kind, removes: best.gone ? describe(best.gone) : null, reveals: best.reveals || 0 });
+    steps.push({ ...describe(best.id), kind: best.kind, removes: best.gone ? describe(best.gone) : null, reveals: best.reveals || 0, frees: best.frees ? info.get(best.frees).name : null });
     wins[best.id] = 1;
     winsForWindow[best.id] = 1;
     if (best.gone) pool = pool.filter((id) => id !== best.gone);
@@ -168,10 +203,19 @@ function killPlan(state, data, inputs) {
   const planned = new Set(steps.map((s) => s.id));
   const removedInPlan = new Set(steps.filter((s) => s.removes).map((s) => s.removes.id));
   const unbeaten = available.filter((id) => !((runWins[id] || 0) > 0));
+  // The Gallery as it will be after the plan: a sketch past its end can't be fought yet.
+  const { listed, end } = visibleNow();
+  const shown = new Set(listed.slice(0, end));
   const later = unbeaten.filter((id) => !planned.has(id) && !removedInPlan.has(id) && keep(id) && !held.has(id))
-    .map(describe).sort((a, b) => b.value - a.value);
+    .map((id) => ({ ...describe(id), shown: shown.has(id) })).sort((a, b) => b.value - a.value);
   const holds = [...held.entries()].filter(([id]) => !planned.has(id) && !removedInPlan.has(id))
-    .map(([id, gone]) => ({ ...describe(id), removes: gone ? describe(gone) : null }));
+    .map(([id, gone]) => {
+      const removes = gone ? describe(gone) : null;
+      // What ends the wait: a win on the sketch at risk, which has to be shown and winnable first.
+      // `held`: that sketch is waiting too, so any other first win is what moves the pick.
+      const until = !gone ? null : !shown.has(gone) ? 'shown' : held.has(gone) ? 'held' : 'win';
+      return { ...describe(id), removes, until };
+    });
   const junk = unbeaten.filter((id) => !planned.has(id) && !keep(id));
 
   // Priorities: the plan changes after every kill, so it doesn't juggle 1–5 and X. Every planned
