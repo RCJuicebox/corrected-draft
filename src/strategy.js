@@ -3656,7 +3656,16 @@ function killPlanInputs(state, data, history = []) {
   try { softcap = activeSoftcapTarget(ctx); } catch { /* shown without it */ }
   const cfg = state.autoRedrawConfig || {};
   if (softcap) softcap.autoRedraw = (ctx.mv.firstClearPerkIds || []).includes('auto-redraw') ? { on: Boolean(cfg.enabled && cfg.softcapEnabled), tier: Number(cfg.softcapTier) || null } : null;
-  return { chances, tool, values, concepts, softcap: softcapText(ctx, softcap, tool) };
+  // Roughly how many times your current ATK and HP a sketch you can't beat takes; null when even
+  // 30× doesn't do it (it needs something else, such as an immunity).
+  const need = (id) => {
+    for (const m of [1.5, 2, 3, 5, 10, 30]) {
+      const P = { ...ctx.P, attack: num(ctx.P.attack) * m, maxHp: num(ctx.P.maxHp) * m };
+      if (estimateFight(P, asFought(state, ctx.info.get(id)), ctx.universe, ctx.ta).winRate >= 0.1) return m;
+    }
+    return null;
+  };
+  return { chances, tool, values, concepts, need, softcap: softcapText(ctx, softcap, tool) };
 }
 
 // The kill plan's "Redraw at" line, as text.

@@ -21,6 +21,7 @@ const GLOSSARY_VALUE = { scrap: 0.01, rough: 0.03, framed: 0.1, opus: 0.33, mast
 const WEIGHT = { attack: 1, maxHp: 0.6, armor: 0.3 }; // what the plan cares about, ATK most
 const FLOOR = { attack: 10, maxHp: 100, armor: 10 }; // stands in for tiny battle stats early in a run
 const READY = 0.9; // win chance treated as a sure kill
+const TRY = 0.02; // below READY but at least this: worth attempts once the sure kills are done (a loss costs only time)
 const WORTH_STATS = 0.03; // value below this is junk (about +3% ATK equivalent)
 const WORTH_SIM = 0.05; // in Artist win-rate points: below 5 is within the simulation's noise
 const TOOL_SOURCE = 100; // a sketch whose one win buys the Artist tool
@@ -191,6 +192,19 @@ function killPlan(state, data, inputs) {
         }
       }
     }
+    if (!best) {
+      // Long shots, last: losses cost nothing but time, so any real chance beats leaving it. The
+      // most worth per attempt first.
+      for (const id of pool) {
+        const p = chances[id] || 0;
+        if ((wins[id] || 0) > 0 || !vis.has(id) || p < TRY || p >= READY || !keep(id)) continue;
+        const { gone, c } = cost(id);
+        const gain = value(id).v;
+        if (tooCostly(gain, c) && gain <= c) { held.set(id, gone); continue; }
+        const score = p * (gain - c);
+        if (!best || score > best.score) best = { id, gone, score, kind: 'try' };
+      }
+    }
     if (!best) break;
     held.delete(best.id);
     steps.push({ ...describe(best.id), kind: best.kind, removes: best.gone ? describe(best.gone) : null, reveals: best.reveals || 0, frees: best.frees ? info.get(best.frees).name : null });
@@ -208,6 +222,8 @@ function killPlan(state, data, inputs) {
   const shown = new Set(listed.slice(0, end));
   const later = unbeaten.filter((id) => !planned.has(id) && !removedInPlan.has(id) && keep(id) && !held.has(id))
     .map((id) => ({ ...describe(id), shown: shown.has(id) })).sort((a, b) => b.value - a.value);
+  // What the ones listed are short of: how many times your ATK and HP would win them.
+  if (inputs.need) for (const l of later.slice(0, 6)) if ((l.chance || 0) < TRY) l.need = inputs.need(l.id);
   const holds = [...held.entries()].filter(([id]) => !planned.has(id) && !removedInPlan.has(id))
     .map(([id, gone]) => {
       const removes = gone ? describe(gone) : null;
@@ -221,12 +237,15 @@ function killPlan(state, data, inputs) {
   // Priorities: the plan changes after every kill, so it doesn't juggle 1–5 and X. Every planned
   // kill goes to 1 and the rest stays as you have it; the plan is redone after every save.
   const label = (p) => (p === null || p === undefined ? 'unset' : p === 0 ? 'X' : String(p));
-  const changes = steps.filter((s) => priorities[s.id] !== 1)
+  // A long shot only goes to 1 when it is the next thing to fight, one at a time: at the same
+  // number it would take turns away from the sure kills.
+  const next = steps.find((s) => s.kind !== 'try') ? steps.filter((s) => s.kind !== 'try') : stillPaying ? [] : steps.slice(0, 1);
+  const changes = next.filter((s) => priorities[s.id] !== 1)
     .map((s) => ({ id: s.id, name: info.get(s.id).name, rarity: info.get(s.id).rarity, from: label(priorities[s.id]), to: '1', hidden: hidden.has(s.id) }));
 
   return {
     steps, holds, later: later.map((l) => ({ ...l, atRisk: rarityThreat(l, steps) })), junkCount: junk.length,
-    changes, maxPriority, tool: tool ? { cur: tool.cur, brush: tool.brush } : null, softcap: inputs.softcap || null,
+    changes, stillPaying, maxPriority, tool: tool ? { cur: tool.cur, brush: tool.brush } : null, softcap: inputs.softcap || null,
     unbeaten: unbeaten.length, measuring: sim ? sim.left : 0, scored: sim ? 'artist' : 'stats', worth: WORTH,
   };
 }

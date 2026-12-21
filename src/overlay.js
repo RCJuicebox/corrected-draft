@@ -927,7 +927,7 @@ function waitNote(h) {
   const worth = [...r.qe, ...(r.toolSource ? ['pays for the Artist tool'] : []), ...(r.isNew ? ['new to your Glossary'] : []), ...(r.gains.length ? [gainText(r.gains)] : [])];
   n.append(el('b', '', 'Why: '), 'its first win now would remove ', el('b', 'hit', r.name), ` for this Redraw${worth.length ? ` (${worth.join(' · ')})` : ''}, ${r.value >= h.value ? 'worth more to you than this one' : 'too much to lose for this one'}.`);
   const chance = r.chance || 0;
-  const odds = chance >= 0.9 ? `you win it ${pctOf(chance)}` : chance >= 0.01 ? `you win it ${pctOf(chance)} now, and the plan takes it at 90%` : "you can't win it yet, so it needs more stats too";
+  const odds = chance >= 0.9 ? `you win it ${pctOf(chance)}` : chance >= 0.01 ? `you win it ${pctOf(chance)} now, and the plan tries it after the sure kills` : "you can't win it yet, so it needs more stats too";
   const until = h.until === 'held' ? `another first win. ${r.name} is waiting too, and each first win changes which sketch goes next.`
     : `a win on ${r.name}, because a sketch with a win can't be removed. ${h.until === 'shown' ? `It is past the end of your Gallery list, so more first wins have to bring it into view; ${odds}.` : `${odds[0].toUpperCase()}${odds.slice(1)}.`}`;
   const u = el('span', 'sk-sub removes');
@@ -949,7 +949,7 @@ function killPlanGroup(kp, id = 'redraw:killplan', withSoftcap = true) {
     : 'Kills what gives ATK, HP or Armor (or is new to your Glossary, or pays for the Artist tool), ';
   list.append(el('div', 'meta-line', worth
     + 'in an order whose removals land on junk. Junk stays unbeaten on purpose: every unbeaten sketch is somewhere a removal can land. '
-    + 'Junk is only killed when that shows more of the list or stops a removal hitting something you want. Redone after every save; only what you can win 90%+ now is planned.'));
+    + 'Junk is only killed when that shows more of the list or stops a removal hitting something you want. Sure kills (90%+) come first, then long shots: a loss costs only time. Redone after every save.'));
   if (kp.softcap && withSoftcap) {
     const row = el('div', 'sketch-row');
     const name = el('span', 'sk-name', kp.softcap.text);
@@ -976,6 +976,7 @@ function killPlanGroup(kp, id = 'redraw:killplan', withSoftcap = true) {
   kp.steps.slice(0, 12).forEach((s, i) => {
     const note = s.kind === 'stone'
       ? removesNote(s.removes, `Kill to see ${s.reveals} more sketch${s.reveals === 1 ? '' : 'es'} · removes `, kp.worth)
+      : s.kind === 'try' ? removesNote(s.removes, `Long shot: you win ${pctOf(s.chance)}. ${i === 0 ? `Keep fighting it${kp.stillPaying ? ' once your beaten sketches are maxed' : ''}, a loss costs only time` : 'Try it after the ones above'} · removes `, kp.worth)
       : s.kind === 'free' ? removesNote(s.removes, `Kill so ${s.frees}'s first win stops removing something you want · removes `, kp.worth)
         : s.kind === 'loss' ? removesNote(s.removes, 'Worth more than what it costs · removes ', kp.worth)
           : s.kind === 'least' ? removesNote(s.removes, 'Every first win here costs something you want, and nothing else is left to fight; this costs least · removes ', kp.worth)
@@ -987,10 +988,14 @@ function killPlanGroup(kp, id = 'redraw:killplan', withSoftcap = true) {
   for (const h of kp.holds) list.append(planSketchRow(h, 'Wait: ', waitNote(h)));
   for (const l of kp.later.slice(0, 6)) {
     const n = el('span', 'sk-sub');
+    // What it is waiting for, so the row says what would change it.
+    const stats = l.need ? `about ${l.need}× your ATK and HP to beat it` : l.need === null ? 'something other than ATK and HP to beat it (30× both still loses)' : 'more stats to beat it';
+    const show = 'more first wins, to bring it into view past the end of your Gallery list';
+    const risk = l.atRisk ? '; a planned kill could still remove it' : '';
     n.append(l.toolSource
       ? `Later: one win pays for the Artist tool. Leave it fought last${kp.tool && kp.tool.brush ? ` and wear your ${kp.tool.cur} reward ×${Number(kp.tool.brush.toPrecision(3))} brush when it is the only one left` : ''}.`
-      : `Later: worth having; ${(l.chance || 0) >= 0.9 ? 'you can win it, but it is past the end of your Gallery list. Waiting for it to show'
-        : (l.chance || 0) >= 0.01 ? `you win ${pctOf(l.chance)} now, and the plan takes it at 90%` : 'not winnable yet'}${l.atRisk ? '; a planned kill could still remove it' : ''}.`);
+      : (l.chance || 0) >= 0.02 ? `Waiting for: ${show} (you win it ${pctOf(l.chance)})${risk}.`
+        : `Waiting for: ${stats}${l.shown ? '' : `, and ${show}`}${risk}.`);
     list.append(planSketchRow(l, '', n));
   }
   if (!kp.steps.length && !kp.later.length && !kp.holds.length) list.append(el('div', 'sketch-row none', 'Nothing left worth a first win this Redraw'));
