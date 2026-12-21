@@ -618,7 +618,8 @@ function milestoneTarget(ctx) {
   const cur = goal.currency;
   const decay = Number(ctx.fund.rewardDecay) || 0;
   const amount = (f) => (f.rewards.find((r) => r.currency === cur) || {}).amount || 0;
-  const rate = (f) => amount(f) / (1 + f.wins * decay) / Math.max(1, f.ttk);
+  const brush = (f) => { const x = ctx.info.get(f.id); return x ? Math.pow(10, autoBrushLog(ctx, x, cur)) : 1; };
+  const rate = (f) => amount(f) * brush(f) / (1 + f.wins * decay) / Math.max(1, f.ttk);
   const payers = ctx.fights.filter((f) => amount(f) > 0);
   const beatable = payers.filter((f) => f.verdict === 'win' || f.verdict === 'slow').sort((a, b) => rate(b) - rate(a));
   const nearest = payers.filter((f) => f.verdict === 'close' || f.verdict === 'lose').sort(nearerFirst)[0] || null;
@@ -748,6 +749,8 @@ function doNow(ctx) {
   items.push(...deathItems(ctx));
   const toolItem = artistToolItem(ctx);
   if (toolItem) items.push(toolItem);
+  const wrongBrush = wrongBrushItem(ctx);
+  if (wrongBrush) items.push(wrongBrush);
   const targetItem = milestoneTargetItem(ctx);
   if (targetItem) items.push(targetItem);
   const slowItem = slowdownItem(ctx, redrawAdvice(ctx).now);
@@ -1927,13 +1930,14 @@ function matrixBrushName(b, i) {
 }
 
 // ---------- Presets tab ----------
-// One Brush preset per effect, to copy into the game by hand: battle rewards in currency order,
-// then QE, then Concepts (the game's order). Each holds the best brush for that effect (the best
+// One Brush preset per effect, to copy into the game by hand: battle rewards from the highest
+// currency down (the game loads the first preset in the row that matches a sketch, so the scarce
+// currency has to come first), then QE, then Concepts (the game's order). Each holds the best brush for that effect (the best
 // two with the second hand; effects in one hand multiply). Rows say whether the preset already
 // in that slot of the game is as good, so after a new brush only the changed slots need redoing.
 const PRESET_ABBR = { Graphite: 'GRA', Wax: 'WAX', Charcoal: 'CHA', Coffee: 'COF', Ink: 'INK', Marker: 'MAR',
   Acrylic: 'ACR', Spray: 'SPR', Photon: 'PHO', 'Gold Leaf': 'GL' };
-const PRESET_KEYS = [...ALL_CURRENCIES.map((c) => `reward:${c}`), 'qe', ...ALL_CURRENCIES.slice(1).map((c) => `concept:${c}`)];
+const PRESET_KEYS = [...ALL_CURRENCIES.slice().reverse().map((c) => `reward:${c}`), 'qe', ...ALL_CURRENCIES.slice(1).map((c) => `concept:${c}`)];
 const presetName = (key) => (key === 'qe' ? 'QE' : key.startsWith('concept:') ? `C-${PRESET_ABBR[key.slice(8)]}` : PRESET_ABBR[key.slice(7)]);
 
 function presetPlan(ctx) {
@@ -1953,14 +1957,25 @@ function presetPlan(ctx) {
     const haveTotal = haveBrushes.filter((x) => !x.b.toBeRecycled && val(x, key) > 0).reduce((m, x) => m * val(x, key), 1);
     const haveText = haveBrushes.length ? haveBrushes.map(desc).join(' + ') : 'no brush';
     const matches = picks.length ? haveBrushes.length > 0 && haveTotal >= total - 1e-9 : !haveBrushes.length;
-    return { slot: n + 1, key, name: presetName(key), label: effectName(key), picks, total, have, haveText, matches, desc };
+    // A reward preset also has to load by itself for its currency; one that is right but sits in
+    // another slot only needs moving.
+    const cur = key.startsWith('reward:') ? key.slice(7) : null;
+    const right = (p) => {
+      if (!p || !picks.length) return false;
+      const got = (p.brushIds || []).map((id) => byId.get(id)).filter((x) => x && !x.b.toBeRecycled && val(x, key) > 0);
+      return got.length > 0 && got.reduce((m, x) => m * val(x, key), 1) >= total - 1e-9 && (!cur || !autoBrushOn(ctx) || (p.battleCurrencies || []).includes(cur));
+    };
+    const ok = matches && (!picks.length || right(have));
+    const at = ok ? -1 : current.findIndex((p) => right(p) && (!cur || (p.battleCurrencies || []).includes(cur)));
+    return { slot: n + 1, key, name: presetName(key), label: effectName(key), picks, total, have, haveText, matches: ok, at, cur, desc };
   });
 }
 
 function presetItems(ctx, from, to) {
   const limit = Number(((ctx.universe || {}).constraints || {}).brushPresetLimit) || 0;
-  const head = from === 0 ? [{ kind: 'note', text: 'One preset per effect, best brush in each',
-    sub: `Shift+1 to Shift+0 load presets 1–10. The game allows up to 25 preset slots. Green rows already match the preset in that slot; the rest need changing.${limit ? ` This universe only lets you use the first ${limit} presets.` : ''}` }] : [];
+  const wrong = from === 0 ? wrongBrushItem(ctx) : null;
+  const head = from === 0 ? [...(wrong ? [wrong] : []), { kind: 'note', text: 'One preset per effect, best brush in each',
+    sub: `Shift+1 to Shift+0 load presets 1–10. The game allows up to 25 preset slots. Green rows already match the preset in that slot; the rest need changing. The reward presets go from the highest currency down on purpose: when a sketch pays several currencies, the game loads the first preset in the row that matches, and the highest currency is the one you are short of.${limit ? ` This universe only lets you use the first ${limit} presets.` : ''}` }] : [];
   return [...head, ...presetPlan(ctx).slice(from, to).map((p) => {
     const hotkey = p.slot <= 10 ? ` (Shift+${p.slot % 10})` : '';
     if (!p.picks.length) {
@@ -1969,9 +1984,11 @@ function presetItems(ctx, from, to) {
         sub: !p.have ? `Add preset slot ${p.slot}. ${keep}` : p.matches ? `✓ Your preset ${p.slot} is empty. ${keep}` : `Your preset ${p.slot} (${p.have.name}) has ${p.haveText}. ${keep}` };
     }
     const brushes = p.picks.map(p.desc).join(' + ');
-    const status = p.matches ? `✓ Your preset ${p.slot}${p.have && p.have.name ? ` (${p.have.name})` : ''} already has this.`
-      : p.have ? `Change preset ${p.slot}${p.have.name ? ` (${p.have.name})` : ''}: it has ${p.haveText}.`
-        : `Add preset slot ${p.slot}.`;
+    const trigger = p.cur && autoBrushOn(ctx) ? ` Set it to load for ${p.cur} battles.` : '';
+    const status = p.at >= 0 ? `Move your preset ${p.at + 1} (${((ctx.mv.collectibles || {}).presets || [])[p.at].name || p.name}) here.`
+      : p.matches ? `✓ Your preset ${p.slot}${p.have && p.have.name ? ` (${p.have.name})` : ''} already has this.`
+      : p.have ? `Change preset ${p.slot}${p.have.name ? ` (${p.have.name})` : ''}: it has ${p.haveText}.${trigger}`
+        : `Add preset slot ${p.slot}.${trigger}`;
     return { kind: p.matches ? 'have' : 'do', text: `${p.slot}. ${p.name}${hotkey}: ${p.label} ×${Number(p.total.toPrecision(4))}`, sub: `${brushes}. ${status}` };
   })];
 }
@@ -3044,7 +3061,7 @@ function beatCandidates(ctx) {
   for (const x of list) {
     const gains = (x.statRewards || []).filter((r) => typeof r.amount === 'number' && r.amount !== 0);
     const isNew = !glossary.has(x.id) && GLOSS_VALUE[x.rarity] > 0;
-    const pay = toolOpen ? rewardLog(ctx, x, tool.cur) : -Infinity;
+    const pay = toolOpen ? fightRewardLog(ctx, x, tool.cur, true) : -Infinity;
     if (!gains.length && !isNew && pay === -Infinity) continue;
     // Odds at your best run's stats: that is the run a plan is for.
     const known = ctx.fights.find((f) => f.id === x.id);
@@ -3177,25 +3194,103 @@ function conceptQe(ctx, earnedLog) {
   for (let i = 0; i < ctx.thresholds.length && earnedLog >= ctx.thresholds[i] - 1e-9; i++) { level = i + 1; qe += level === 1 ? LINK_ON_LOG : milestoneStepLog(level); }
   return { level, qe };
 }
-// The game switches the brush to the one for a sketch's top currency (the highest it pays, in
-// the chain's order): a GRA / ACR sketch fights with the Acrylic brush. So that brush counts for
-// its top currency, and nothing for the others, whatever is on now.
+// With "Auto On" the game loads a brush preset for each fight: the preset with the LOWEST slot
+// among those whose battle currency the sketch pays (`Am` and the brush automation in its store),
+// whichever currency that is. A sketch that pays Charcoal and Acrylic fights with the Charcoal
+// brush when CHA sits before ACR, and its Acrylic goes unboosted. Highest currency first in the
+// row makes the scarce currency win. Everything on that preset's brushes counts, so a second
+// reward effect on it works too.
 function topCurrency(ctx, x) {
   let top = null;
   for (const r of x.rewards || []) if (r.amount > 0 && (top === null || ctx.currencies.indexOf(r.currency) > ctx.currencies.indexOf(top))) top = r.currency;
   return top;
 }
-function autoBrushLog(ctx, x, cur) {
-  if (topCurrency(ctx, x) !== cur) return 0;
-  const bb = bestBrushFor(usableBrushes(ctx), `reward:${cur}`);
-  return bb && bb.value > 1 ? Math.log10(bb.value) : 0;
+function autoBrushOn(ctx) {
+  const col = ctx.mv.collectibles || {};
+  return (ctx.mv.firstClearPerkIds || []).includes('advanced-brush-settings') && !col.brushAutoDisabled;
+}
+// The preset slot (0-based) the game loads for this sketch, or null when no battle preset matches.
+function fightSlot(ctx, x) {
+  if (!autoBrushOn(ctx)) return null;
+  const limit = Number(((ctx.universe || {}).constraints || {}).brushPresetLimit) || Infinity;
+  const presets = ((ctx.mv.collectibles || {}).presets || []).slice(0, limit);
+  const pays = (x.rewards || []).filter((r) => r.amount > 0 && effectWorksIn(ctx.universe, `reward:${r.currency}`)).map((r) => r.currency);
+  const i = presets.findIndex((p) => p && p.brushIds != null && (p.battleCurrencies || []).some((c) => pays.includes(c)));
+  return i < 0 ? null : i;
+}
+const bestReward = (ctx, cur) => { const bb = bestBrushFor(usableBrushes(ctx), `reward:${cur}`); return bb && bb.value > 1 ? bb : null; };
+// The brush effects on in a fight with this sketch. `planned`: with the presets in the order the
+// Presets tab asks for (highest currency first), for picks that start next run.
+function fightEffects(ctx, x, planned = false) {
+  const memo = ctx.fightBrushMemo || (ctx.fightBrushMemo = new Map());
+  const key = `${planned ? 'p' : 'n'}:${x.id}`;
+  if (memo.has(key)) return memo.get(key);
+  const col = ctx.mv.collectibles || {};
+  const usable = usableBrushes(ctx);
+  let brushes = null;
+  if (autoBrushOn(ctx)) {
+    if (planned) {
+      const cur = ctx.currencies.slice().reverse().find((c) => (x.rewards || []).some((r) => r.currency === c && r.amount > 0) && effectWorksIn(ctx.universe, `reward:${c}`) && bestReward(ctx, c));
+      if (cur) brushes = [bestReward(ctx, cur).brush];
+    } else {
+      const slot = fightSlot(ctx, x);
+      const p = (col.presets || [])[slot === null ? col.selectedBrushPreset : slot];
+      if (p && p.brushIds != null) brushes = p.brushIds.map((id) => usable.find((b) => b.id === id)).filter(Boolean);
+    }
+  }
+  let out = ctx.equippedEffects;
+  if (brushes) {
+    out = {};
+    for (const b of brushes) for (const [k, v] of Object.entries(b.effects || {})) out[k] = (out[k] || 1) * (Number(v) || 1);
+  }
+  memo.set(key, out);
+  return out;
+}
+function autoBrushLog(ctx, x, cur, planned = false) {
+  return Math.log10(Number(fightEffects(ctx, x, planned)[`reward:${cur}`]) || 1);
+}
+// One win's pay (rewardLog) with the brush it is fought with instead of the one worn now.
+function fightRewardLog(ctx, x, cur, planned = false) {
+  const l = rewardLog(ctx, x, cur);
+  return l === -Infinity ? l : l + autoBrushLog(ctx, x, cur, planned) - Math.log10(Number(ctx.equippedEffects[`reward:${cur}`]) || 1);
+}
+// Sketches the preset order costs: you own a much better brush for their top currency than the
+// one the game puts on for the fight. Only ones that still pay: left to beat in this run, or
+// guaranteed for the next.
+function wrongBrushFights(ctx) {
+  if (!autoBrushOn(ctx)) return [];
+  const wins = ctx.state.sketchRunVictories || {};
+  const sure = new Set(Object.values(ctx.state.guaranteedSketchSelections || {}).flatMap((v) => (Array.isArray(v) ? v : [])));
+  const ids = new Set([...(ctx.state.availableSketches || []).filter((id) => num(wins[id]) < ctx.maxVictories), ...sure]);
+  const presets = (ctx.mv.collectibles || {}).presets || [];
+  const out = [];
+  for (const id of ids) {
+    const x = ctx.info.get(id);
+    const cur = x && topCurrency(ctx, x);
+    if (!cur || !effectWorksIn(ctx.universe, `reward:${cur}`)) continue;
+    const best = bestReward(ctx, cur);
+    const got = Number(fightEffects(ctx, x)[`reward:${cur}`]) || 1;
+    if (!best || best.value < got * 2) continue;
+    const slot = fightSlot(ctx, x);
+    out.push({ id, name: x.name, sure: sure.has(id), cur, best: best.value, got, preset: slot === null ? null : (presets[slot] || {}).name || `slot ${slot + 1}` });
+  }
+  return out.sort((a, b) => b.sure - a.sure || ctx.currencies.indexOf(b.cur) - ctx.currencies.indexOf(a.cur) || b.best / b.got - a.best / a.got);
+}
+function wrongBrushItem(ctx) {
+  const list = wrongBrushFights(ctx);
+  if (!list.length) return null;
+  const abbr = (cur) => PRESET_ABBR[cur];
+  const one = (f) => `${f.name} pays ${f.cur} but fights with ${f.preset ? `your ${f.preset} preset` : 'no reward preset'}, so its ${f.cur} gets ×${fmt(f.got)} instead of ×${fmt(f.best)}`;
+  const curs = [...new Set(list.map((f) => f.cur))];
+  const top = list[0];
+  return { kind: 'do', text: `Reorder your brush presets: ${list.length} sketch${list.length > 1 ? 'es fight' : ' fights'} with the wrong brush.`,
+    sub: `${list.slice(0, 3).map(one).join('. ')}.${list.length > 3 ? ` ${list.length - 3} more.` : ''} When a sketch pays several currencies, the game loads the preset that comes first in the row. Put the highest currency first: ${ALL_CURRENCIES.slice().reverse().map(abbr).join(', ')} (Brushes, Presets). Or turn Auto Off and wear your ${curs[0]} brush for ${top.name}.` };
 }
 // What one sketch pays in a currency over a whole run from 0 wins (power of ten), unboosted, with
-// the brush the game switches to for it.
-function conceptRunLog(ctx, x, cur, from = 0) {
-  let l = rewardLog(ctx, x, cur);
+// the brush the game puts on for it (`planned`: with the presets in the recommended order).
+function conceptRunLog(ctx, x, cur, from = 0, planned = false) {
+  let l = fightRewardLog(ctx, x, cur, planned);
   if (l === -Infinity) return l;
-  l += autoBrushLog(ctx, x, cur) - Math.log10(Number(ctx.equippedEffects[`reward:${cur}`]) || 1);
   if ((ctx.state.boostedSketchIds || []).includes(x.id)) l -= Math.log10(1 + (Number(ctx.fund.rewardBoosterEffect) || 50) / 100);
   const d = Number(ctx.fund.rewardDecay) || 1;
   let t = 0;
@@ -3221,7 +3316,7 @@ function conceptPlanQe(ctx, ids, boosted = new Set()) {
     let pay = -Infinity;
     for (const id of ids) {
       const x = ctx.info.get(id);
-      const l = x ? conceptRunLog(ctx, x, c.currency) : -Infinity;
+      const l = x ? conceptRunLog(ctx, x, c.currency, 0, true) : -Infinity;
       if (l > -Infinity) pay = addLog(pay, l + (boosted.has(id) ? bLog : 0));
     }
     const total = addLog(other, pay > -Infinity ? pay + conceptGenLog(ctx, c.currency) : pay);
@@ -3343,10 +3438,13 @@ function beatEveryRunItems(ctx) {
   const cm = conceptMode(ctx);
   const conceptPicks = { rough: [], framed: [] };
   const conceptWhy = new Map();
+  const wrongIds = new Set(wrongBrushFights(ctx).map((f) => f.id));
   if (cm) {
     const room = { rough: num(ctx.fund.roughSketches), framed: num(ctx.fund.framedSketches) };
     const cands = rows.filter((r) => (r.rarity === 'rough' || r.rarity === 'framed') && rollable(ctx, r.rarity) && r.chance >= BEATABLE
       && !PARAGON_CHAIN.includes(r.id) && guaranteeable(ctx, r.id, new Set()));
+    // Between picks that reach the same milestones, the one you can beat soonest in a run.
+    const toughness = (id) => { const s = (ctx.info.get(id) || {}).stats || {}; return lg(s.maxHp) + lg(s.attack); };
     const set = [];
     let now = conceptPlanQe(ctx, set);
     for (;;) {
@@ -3354,7 +3452,7 @@ function beatEveryRunItems(ctx) {
       for (const r of cands) {
         if (set.includes(r.id) || conceptPicks[r.rarity].length >= room[r.rarity]) continue;
         const t = conceptPlanQe(ctx, [...set, r.id]);
-        if (t.qe > now.qe + 1e-9 && (!best || t.qe > best.t.qe || (t.qe === best.t.qe && r.value > best.r.value))) best = { r, t };
+        if (t.qe > now.qe + 1e-9 && (!best || t.qe > best.t.qe || (Math.abs(t.qe - best.t.qe) <= 1e-9 && toughness(r.id) < toughness(best.r.id)))) best = { r, t };
       }
       if (!best) break;
       const ups = Object.entries(best.t.per).filter(([cur, p]) => p.level > now.per[cur].level).map(([cur, p]) => `${cur} M${p.level}`);
@@ -3403,7 +3501,7 @@ function beatEveryRunItems(ctx) {
     const drop = cur.filter((id) => !want.has(id)).map((id) => sketchName(ctx, id));
     items.push({ kind: add.length ? 'do' : 'ok',
       text: add.length ? `Guaranteed ${label} (${slots}): add ${add.map((p) => p.name).join(', ')}` : `Guaranteed ${label} (${slots}): already right`,
-      sub: `${drop.length ? `Drop ${drop.join(', ')}. ` : ''}The ${slots}: ${[...picks.map((p) => (conceptWhy.has(p.id) ? `${p.name} (for QE: ${conceptWhy.get(p.id).join(', ')})` : rowText(p))), ...kept.map((id) => `${sketchName(ctx, id)} (keep: nothing better you can guarantee)`)].join('; ')}. ${conceptPicks[rar].length ? 'The QE picks count a full run of their wins, together. ' : ''}${weightsNote(W, measuring)} Only sketches beaten in this universe can be guaranteed; the picks apply from your next Redraw.` });
+      sub: `${drop.length ? `Drop ${drop.join(', ')}. ` : ''}The ${slots}: ${[...picks.map((p) => (conceptWhy.has(p.id) ? `${p.name} (for QE: ${conceptWhy.get(p.id).join(', ')})` : rowText(p))), ...kept.map((id) => `${sketchName(ctx, id)} (keep: nothing better you can guarantee)`)].join('; ')}. ${conceptPicks[rar].length ? 'The QE picks count a full run of their wins, together. ' : ''}${conceptPicks[rar].some((p) => wrongIds.has(p.id)) ? `${conceptPicks[rar].filter((p) => wrongIds.has(p.id)).map((p) => p.name).join(' and ')} ${conceptPicks[rar].filter((p) => wrongIds.has(p.id)).length > 1 ? 'pay' : 'pays'} that only with your reward presets in the order the Presets tab shows (see Do now). ` : ''}${weightsNote(W, measuring)} Only sketches beaten in this universe can be guaranteed; the picks apply from your next Redraw.` });
   }
   // Concepts whose next milestone is within reach (under 10,000× to go) but nothing left in this
   // run that you can beat pays them: the run stalls there, the way Acrylic did.
@@ -3417,7 +3515,7 @@ function beatEveryRunItems(ctx) {
     if (payers.length && addLog(c.earnedLog, conceptOthersLog(ctx, c.currency, null)) >= next - 1e-9) continue;
     // The guarantees fix it only if their run of wins gets past this milestone again.
     const reaches = ctx.conceptPlan && (ctx.conceptPlan.qe.per[c.currency] || {}).level > c.milestone;
-    const fix = reaches ? ctx.conceptPlan.ids.filter((id) => conceptRunLog(ctx, ctx.info.get(id), c.currency) > -Infinity) : [];
+    const fix = reaches ? ctx.conceptPlan.ids.filter((id) => conceptRunLog(ctx, ctx.info.get(id), c.currency, 0, true) > -Infinity) : [];
     if (c.earnedLog === -Infinity && !fix.length) continue; // nothing you can guarantee pays it either
     const eta = etaMinutes(ctx, c.currency, next);
     stalled.push({ c, next, eta, fix });
@@ -3543,13 +3641,13 @@ function beatEveryRunItems(ctx) {
       best.push({ cur: up.currency, stat: up.stat, gain: (1 + up.perLevel * (L + extra)) / (1 + up.perLevel * L), brush: bb });
     }
     best.sort((a, b) => BEAT_W[b.stat] * Math.log(b.gain) - BEAT_W[a.stat] * Math.log(a.gain));
-    // The game swaps brushes to each sketch's top currency on its own, so a manual swap is only
+    // The game puts on a reward preset for each fight on its own, so a manual swap is only
     // worth asking for when it buys a lot: +25% ATK or HP or more.
     if (best.length && best[0].gain >= 1.25) {
       const [top, ...rest] = best.slice(0, 3);
       const pctOf = (b) => `+${((b.gain - 1) * 100).toFixed(0)}% ${statWord(b.stat)}`;
       items.push({ kind: 'tip', text: `While the Shop is still buying: wear your ${top.cur} reward brush (×${fmt(top.brush.value)})`,
-        sub: `That much more ${top.cur} buys ${pctOf(top)} from the Shop this run (${brushWhere(ctx, top.brush.brush.id)}).${rest.length ? ` Next best: ${rest.map((b) => `${b.cur} ×${fmt(b.brush.value)} (${pctOf(b)})`).join(', ')}.` : ''} The game switches brushes to each sketch's top currency on its own, so this one stays on only while you fight sketches that don't switch it. Once Shop buying stalls, go back to your QE brushes (Brushes tab).` });
+        sub: `That much more ${top.cur} buys ${pctOf(top)} from the Shop this run (${brushWhere(ctx, top.brush.brush.id)}).${rest.length ? ` Next best: ${rest.map((b) => `${b.cur} ×${fmt(b.brush.value)} (${pctOf(b)})`).join(', ')}.` : ''} The game loads a reward preset for each fight on its own, so this one stays on only while you fight sketches that don't switch it. Once Shop buying stalls, go back to your QE brushes (Brushes tab).` });
     }
   }
   // 5. When to Redraw while playing actively (the kill plan is shown right after this section).
@@ -3620,7 +3718,7 @@ function killPlanInputs(state, data, history = []) {
     const key = `reward:${t.cur}`;
     const bb = bestBrushFor(usableBrushes(ctx), key);
     const onNow = Number(ctx.equippedEffects[key]) || 1;
-    // The game puts on the brush for each sketch's top currency by itself; a swap by hand is only
+    // The game puts on a reward preset for each fight by itself (fightSlot); a swap by hand is only
     // asked for when it pays the tool currency 10× or more over that.
     const d = Number(ctx.fund.rewardDecay) || 1;
     const perWin = 1 + Math.max(0, Number(ctx.fund.extraVictoriesPerWin) || 0);
