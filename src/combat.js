@@ -680,7 +680,10 @@ const longCache = new Map();
 function longShot(P, sketch, universe, ta, { budgetMs = 300, maxRuns = 6000, maxSec = 600, caps = null, raw = false } = {}) {
   const capsUsed = caps || P._caps || {};
   const key = `${sketch.id}|${universe ? universe.id : ''}|${ta}|${raw ? 1 : 0}|${JSON.stringify(sketch.stats)}|${JSON.stringify(capsUsed)}|${JSON.stringify(P)}`;
-  if (longCache.has(key)) return longCache.get(key);
+  // A short count is not an answer to a longer one (it was, and every "now with more fights" check
+  // got its own quick look back).
+  const seen = longCache.get(key);
+  if (seen && seen.asked >= maxRuns) return seen;
   const E = raw ? { ...(sketch.stats || {}) } : scaleEnemy(sketch.stats || {}, universe);
   let seed = 2166136261;
   for (const ch of `long:${sketch.id}`) seed = Math.imul(seed ^ ch.charCodeAt(0), 16777619);
@@ -699,7 +702,7 @@ function longShot(P, sketch, universe, ta, { budgetMs = 300, maxRuns = 6000, max
     }
   }
   const winBy = Object.entries(finisher).map(([src, n]) => ({ src, share: n / wins })).sort((a, b) => b.share - a.share);
-  const res = { winRate: wins / runs, wins, runs, winBy, avgFight: time / runs, timeouts };
+  const res = { winRate: wins / runs, wins, runs, winBy, avgFight: time / runs, timeouts, asked: maxRuns };
   if (longCache.size > 500) longCache.clear();
   longCache.set(key, res);
   return res;

@@ -2612,7 +2612,8 @@ function meditationPick(ctx, sk, u, fightAt, P = ctx.P) {
   const P0 = { ...P, attack: (P.attack || 0) * retry.atk, maxHp: (P.maxHp || 0) * retry.hp };
   const opts = { budgetMs: 1e9, maxRuns: 1500, raw: true };
   const gkey = [u.id, retry.atk, retry.hp, Math.round(lg(P.attack) * 20), Math.round(lg(P.maxHp) * 20), gold].join('|');
-  if (medGain.key !== gkey) medGain = { key: gkey, base: longShot(P0, sk, u, ctx.ta, opts).winRate, gain: {} };
+  const fineOpts = { ...opts, maxRuns: 6000 };
+  if (medGain.key !== gkey) medGain = { key: gkey, base: longShot(P0, sk, u, ctx.ta, fineOpts).winRate, gain: {}, fine: new Set() };
   const base = medGain.base;
   // Only sketches you can still open Meditation on: in this run's list, not hidden, not maxed.
   const won = ctx.state.sketchVictories || {};
@@ -2627,8 +2628,18 @@ function meditationPick(ctx, sk, u, fightAt, P = ctx.P) {
     medGain.gain[k] = Math.max(0, longShot({ ...P0, [k]: P0[k] * gold }, sk, u, ctx.ta, opts).winRate - base);
   }
   const gain = medGain.gain;
-  const unmeasured = stats.filter((k) => !(k in gain)).length;
-  const key = [gkey, sketches.map((x) => x.id).join(','), Object.keys(gain).length].join('|');
+  // Then the ones that look useful again with more fights, so their order is not down to luck.
+  let unmeasured = stats.filter((k) => !(k in gain)).length;
+  if (!unmeasured) {
+    const again = stats.filter((k) => gain[k] >= 0.01 && !medGain.fine.has(k));
+    for (const k of again) {
+      if (Date.now() - t0 > 600) break;
+      gain[k] = Math.max(0, longShot({ ...P0, [k]: P0[k] * gold }, sk, u, ctx.ta, fineOpts).winRate - base);
+      medGain.fine.add(k);
+    }
+    unmeasured = again.filter((k) => !medGain.fine.has(k)).length;
+  }
+  const key = [gkey, sketches.map((x) => x.id).join(','), Object.keys(gain).length, medGain.fine.size].join('|');
   if (medMemo.key === key) return medMemo.value;
   let best = null;
   for (const x of sketches) {
@@ -2639,7 +2650,7 @@ function meditationPick(ctx, sk, u, fightAt, P = ctx.P) {
     if (!best || ev > best.ev) best = { id: x.id, name: x.name, pool, p, ev };
   }
   const top = Object.entries(gain).sort((a, b) => b[1] - a[1]).filter(([, g]) => g > 0.002);
-  const value = best && best.ev > 0.002 ? { ...best, base, gain, top, gold, unmeasured } : (top.length ? { base, gain, top, gold, unmeasured } : null);
+  const value = best && best.ev > 0.002 ? { ...best, base, gain, top, gold, unmeasured } : (top.length || unmeasured ? { base, gain, top, gold, unmeasured } : null);
   medMemo = { key, value };
   return value;
 }
@@ -2808,12 +2819,16 @@ function universePlan(ctx) {
           sub: `${best ? `That wins about ${oddsText(a.target.winRate)} a try, enough${ctx.state.autoRetryUnlocked ? ' on Auto Retry' : ''}: ${triesText(a.target.winRate, a.target.avgFight)}. You have ATK ${fmt(ctx.P.attack)} and HP ${fmt(ctx.P.maxHp)} now; your best run here had ${fmt(a.PP.attack)} and ${fmt(a.PP.maxHp)}${a.target.atk > 1 || a.target.hp > 1 ? `, so it takes ${multText(a.target)} of that` : ''}.` : 'It needs a specific counter.'}${beats}` });
       }
       const md = a.target ? meditationPick(ctx, a.sk, u, a.target, a.PP) : null;
-      if (md && md.top.length) {
+      if (md && (md.top.length || md.unmeasured)) {
         const pct = (x) => `${(x * 100).toFixed(1)}%`;
         const statList = md.top.slice(0, 3).map(([k, g]) => `${camelWords(k)} (${pct(md.base)} → ${pct(md.base + g)})`).join(', ');
+        // The pick's own stats, best first, with what a gold result on each adds to a try.
+        const pool = (md.pool || []).slice().sort((x, y) => (md.gain[y] ?? -1) - (md.gain[x] ?? -1));
+        const worth = (k) => (md.gain[k] === undefined ? 'not tested yet' : md.gain[k] > 0.002 ? `+${(md.gain[k] * 100).toFixed(1)} pts` : 'next to nothing');
+        const ranked = pool.length > 2 ? `gives, best first: ${pool.map((k, i) => `${i + 1}. ${camelWords(k)} (${worth(k)})`).join(', ')}` : `has ${pool.map((k) => `${camelWords(k)} (${worth(k)})`).join(', ')}`;
         // Shown in "Every run" (a to-do there), not here.
         ctx.meditationItem = { md, kind: 'tip', text: md.name ? `Meditate on ${md.name}` : 'Meditate for the stats below', measuring: md.unmeasured,
-          sub: `Meditation can't raise ATK or HP; it buffs stats picked at random from the sketch you meditate on, and they last until you meditate again. At the target, a gold result on these helps most: ${statList}${md.unmeasured ? ` (still testing ${md.unmeasured} more stats)` : ''}.${md.name ? ` ${md.name} has ${md.pool.map(camelWords).join(', ')}${md.p >= 1 ? ', and you get all of them' : `; each has a ${Math.round(md.p * 100)}% chance to be picked`}.` : ' No sketch in this run offers them.'}` };
+          sub: `Meditation can't raise ATK or HP; it buffs stats picked at random from the sketch you meditate on, and they last until you meditate again. At the target, a gold result on these helps most: ${statList}${md.unmeasured ? ` (still testing ${md.unmeasured} more stats)` : ''}.${md.name ? ` ${md.name} ${ranked}${md.p >= 1 ? ', and you get all of them' : `; each has a ${Math.round(md.p * 100)}% chance to be picked`}.` : ' No sketch in this run offers them.'}` };
       }
       const sw = statWorth(ctx);
       if (sw && sw.done.length >= 6) {
@@ -3763,12 +3778,23 @@ function beatEveryRunItems(ctx) {
     const { md, ...item } = ctx.meditationItem;
     const buffs = asList(ctx.state.activeMeditationBuffs).filter((b) => b && b.stat);
     const onPick = md.name && ctx.state.meditationSketchId === md.id;
-    const good = new Set((md.pool || []).filter((k) => (md.gain[k] || 0) > 0.002));
+    const good = new Set(Object.keys(md.gain).filter((k) => md.gain[k] > 0.002));
     const have = buffs.filter((b) => good.has(b.stat));
-    const kind = !buffs.length || !onPick ? 'do' : have.length ? 'ok' : 'tip';
+    // What the buffs on now are worth (a gold result's gain, by how strong each is) against what
+    // meditating on the pick gives on average: a new one replaces them, so it has to be better.
+    const worthNow = have.reduce((n, b) => n + md.gain[b.stat] * Math.max(0, num(b.multiplier) - 1) / (md.gold - 1), 0);
+    const keep = have.length > 0 && worthNow >= (md.ev || 0);
+    const kind = md.unmeasured ? 'meter' : keep ? 'ok' : !buffs.length || !onPick ? 'do' : have.length ? 'ok' : 'tip';
     const now = !buffs.length ? 'You have no meditation buffs on.'
       : `On now${ctx.state.meditationSketchId ? ` (from ${sketchName(ctx, ctx.state.meditationSketchId)})` : ''}: ${buffs.map((b) => `${camelWords(b.stat)} ×${Number(num(b.multiplier).toPrecision(3))}`).join(', ')}.${kind === 'tip' ? ' None of them is one that helps; meditating again could roll better.' : ''}`;
-    items.push({ ...item, kind, text: kind === 'ok' ? `Meditation: on ${md.name}, good` : item.text, sub: `${now} ${item.sub}` });
+    const pts = (x) => `${(x * 100).toFixed(1)} pts`;
+    if (md.unmeasured) {
+      items.push({ kind, text: 'Meditate: working out the best sketch', sub: `${now} Simulating ${md.unmeasured} more stats against the Artist; the pick shows once all are done, usually within a few minutes.` });
+    } else {
+      const compare = have.length ? ` Those are worth about +${pts(worthNow)} a try; ${md.name || 'a new one'} gives +${pts(md.ev || 0)} on average with gold results.` : '';
+      items.push({ ...item, kind, text: keep ? 'Meditation: keep the buffs you have' : kind === 'ok' ? `Meditation: on ${md.name}, good` : item.text,
+        sub: `${now}${compare}${keep ? ' Meditating again would replace them.' : ''} ${item.sub}` });
+    }
   }
   // 2b. Precise Eraser: the sketch that half HP makes beatable and is worth the most.
   if (ctx.state.preciseEraserUnlocked) {
