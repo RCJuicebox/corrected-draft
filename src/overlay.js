@@ -435,6 +435,7 @@ function selectTab(name) {
   $('savebar').hidden = name === 'critique';
   $('details-toggle').hidden = name === 'redraw' || name === 'matrix';
   updateSavebar();
+  updateCollapseBtn();
   prefs.set('tab', name);
   if (READS_SAVE.has(name)) { strategyShown = ''; pollStrategy(); }
   if (name === 'redraw') { redrawShown = ''; setTabDot('redraw', false); pollRedraw(); }
@@ -475,8 +476,21 @@ function applyDetails() {
 applyDetails();
 $('details-toggle').addEventListener('click', () => { showDetails = !showDetails; applyDetails(); });
 
+// One button: closes every section while any is open, opens them all once none is.
+const panelGroups = () => [...$(`tab-${activeTab}`).querySelectorAll('details.group')];
+function updateCollapseBtn() {
+  const groups = panelGroups();
+  const btn = $('collapse-all');
+  btn.hidden = !groups.length;
+  const anyOpen = groups.some((d) => d.open);
+  btn.textContent = anyOpen ? 'Collapse all' : 'Expand all';
+  btn.title = anyOpen ? 'Close every section' : 'Open every section';
+}
 $('collapse-all').addEventListener('click', () => {
-  for (const d of $(`tab-${activeTab}`).querySelectorAll('details.group')) d.open = false;
+  const groups = panelGroups();
+  const open = !groups.some((d) => d.open);
+  for (const d of groups) d.open = open;
+  updateCollapseBtn();
 });
 
 // Clicking a line with details hidden shows its explanation.
@@ -491,8 +505,9 @@ document.addEventListener('click', (e) => {
 const sectionOpen = prefs.get('sections', {}); // section id -> open/closed, as the user left it
 function group(id, title, { open = true, hero = false, pills = [], dot = null } = {}) {
   const details = el('details', `group${hero ? ' hero' : ''}`);
+  details.dataset.id = id;
   details.open = id in sectionOpen ? sectionOpen[id] : open;
-  details.addEventListener('toggle', () => { sectionOpen[id] = details.open; prefs.set('sections', sectionOpen); });
+  details.addEventListener('toggle', () => { sectionOpen[id] = details.open; prefs.set('sections', sectionOpen); updateCollapseBtn(); });
   const summary = el('summary');
   summary.append(icon('chevron', 'ico chev'));
   if (dot) summary.append(el('span', `rar-dot ${dot}`));
@@ -553,6 +568,7 @@ function swapBody(tab, body) {
   body.id = `${tab}-body`;
   $(`${tab}-body`).replaceWith(body);
   panel.scrollTop = scroll;
+  if (tab === activeTab) updateCollapseBtn();
 }
 
 // `extra` puts another group (the Beat tab's kill plan) right after the section titled extra.after.
@@ -589,7 +605,7 @@ function renderStrategy(result) {
   for (const [tab, keep] of [['strategy', (s) => !s.tab], ['beat', (s) => s.tab === 'beat'], ['brush', (s) => s.tab === 'brush'], ['presets', (s) => s.tab === 'presets'], ['uni', (s) => s.tab === 'uni'], ['feats', (s) => s.tab === 'feats']]) {
     $(`${tab}-empty`).hidden = result.ok;
     if (!result.ok) { $(`${tab}-empty`).textContent = result.error; $(`${tab}-body`).replaceChildren(); continue; }
-    const extra = tab === 'beat' && result.killPlan ? { after: 'Every run', node: killPlanGroup(result.killPlan, 'beat:killplan', false) } : null;
+    const extra = tab === 'beat' && result.killPlan ? { after: 'Every run', node: killPlanGroup(result.killPlan) } : null;
     renderSections(tab, result.sections.filter(keep), extra);
   }
   $('matrix-empty').hidden = Boolean(result.ok && result.matrix);
@@ -852,45 +868,11 @@ function redrawRow(s, maxVictories) {
   return row;
 }
 
-// First-win removals (universes where the first win on a sketch removes another one).
+// Stat gains and win odds, as the kill plan writes them.
 const STAT_SHORT = { attack: 'ATK', maxHp: 'HP', armor: 'Armor' };
 const statShort = (stat) => STAT_SHORT[stat] || stat.replace(/([A-Z])/g, ' $1').replace(/^./, (c) => c.toUpperCase());
 const gainText = (gains) => gains.map((g) => `${statShort(g.stat)} ${g.amount < 0 ? '' : '+'}${Number(g.amount.toPrecision(3)).toLocaleString('en-US')}`).join(' · ');
 const chanceText = (c) => (c === null ? '' : c >= 0.995 ? '100%' : c > 0 && c < 0.01 ? '<1%' : `${Math.round(c * 100)}%`);
-
-function removalRow(r) {
-  const row = el('div', 'sketch-row');
-  row.append(el('span', `rar-dot r-${r.rarity}`));
-  const name = el('span', 'sk-name', r.name);
-  if (r.gains.length) name.append(el('span', 'sk-sub', gainText(r.gains)));
-  const gone = el('span', 'sk-sub removes');
-  if (r.removes) {
-    const x = r.removes;
-    gone.append('→ removes ', el('b', x.key ? 'hit' : '', x.name), ` (${x.rarity}${x.gains.length ? ` · ${gainText(x.gains)}` : ''}${x.chance !== null ? ` · ${chanceText(x.chance)} win` : ''})`);
-  } else gone.append('→ removes nothing');
-  name.append(gone);
-  const tags = el('span', 'tags');
-  if (r.removes && r.removes.key) tags.append(pill(`Removes ${r.removes.gains.filter((g) => STAT_SHORT[g.stat]).map((g) => STAT_SHORT[g.stat]).join('/')}`, 'warn'));
-  if (r.chance !== null) tags.append(pill(`${chanceText(r.chance)} win`, r.chance >= 0.9 ? 'good' : r.chance >= 0.35 ? 'info' : ''));
-  if (r.hidden) tags.append(pill('Hidden'));
-  row.append(name, tags);
-  return row;
-}
-
-function removalsGroup(rm) {
-  const hits = rm.rows.filter((r) => r.removes && r.removes.key).length;
-  const pills = [pill(String(rm.rows.length))];
-  if (hits) pills.push(pill(`${hits} remove ATK/HP/Armor`, 'warn'));
-  const details = group('redraw:removals', 'First win removes', { open: true, pills });
-  const list = el('div', 'items');
-  list.append(el('div', 'meta-line', 'Each sketch not beaten yet this Redraw, and the sketch its first win would remove right now. '
-    + 'It changes after every first win; ATK/HP/Armor sketches are listed first.'
-    + (rm.removedSoFar ? ` ${rm.removedSoFar} removed so far this Redraw.` : '')));
-  if (!rm.rows.length) list.append(el('div', 'sketch-row none', 'Every sketch is beaten this Redraw'));
-  for (const r of rm.rows) list.append(removalRow(r));
-  details.append(list);
-  return details;
-}
 
 // Kill plan (killplan.js): what to kill next, in what order, and the priorities that make
 // auto-challenge do it.
@@ -937,8 +919,8 @@ function waitNote(h) {
   return n;
 }
 
-// In the Beat tab the Redraw line is part of "Every run", so it is left out here (withSoftcap false).
-function killPlanGroup(kp, id = 'redraw:killplan', withSoftcap = true) {
+// Shown on the Beat tab, after "Every run" (which already has the Redraw timing line).
+function killPlanGroup(kp, id = 'beat:killplan') {
   const pills = [];
   if (kp.steps.length) pills.push(pill(`${kp.steps.length} kills`, 'accent'));
   if (kp.changes.length) pills.push(pill(`${kp.changes.length} to set to 1`, 'warn'));
@@ -950,16 +932,6 @@ function killPlanGroup(kp, id = 'redraw:killplan', withSoftcap = true) {
   list.append(el('div', 'meta-line', worth
     + 'in an order whose removals land on junk. Junk stays unbeaten on purpose: every unbeaten sketch is somewhere a removal can land. '
     + 'Junk is only killed when that shows more of the list or stops a removal hitting something you want. Once those are done it lists the other sure kills (90%+) that still add something, then long shots: a loss costs only time. Redone after every save.'));
-  if (kp.softcap && withSoftcap) {
-    const row = el('div', 'sketch-row');
-    const name = el('span', 'sk-name', kp.softcap.text);
-    name.append(el('span', 'sk-sub', kp.softcap.sub));
-    const tags = el('span', 'tags');
-    tags.append(pill('Redraw', 'info'));
-    row.append(name, tags);
-    list.append(row);
-  }
-
   // Priorities: every planned kill at 1, nothing else touched (the plan is redone after each save).
   if (kp.changes.length) {
     const row = el('div', 'sketch-row');
@@ -992,7 +964,7 @@ function killPlanGroup(kp, id = 'redraw:killplan', withSoftcap = true) {
   for (const l of kp.later.slice(0, 6)) {
     const n = el('span', 'sk-sub');
     // What it is waiting for, so the row says what would change it.
-    const stats = l.need ? `about ${l.need}× your ATK and HP to beat it` : l.need === null ? 'something other than ATK and HP to beat it (30× both still loses)' : 'more stats to beat it';
+    const stats = l.need ? `about ${l.need}× your ATK and HP to beat it` : l.need === null ? 'something other than ATK and HP to beat it (100× both still loses)' : 'more stats to beat it';
     const show = 'more first wins, to bring it into view past the end of your Gallery list';
     const risk = l.atRisk ? '; a planned kill could still remove it' : '';
     n.append(l.toolSource
@@ -1033,24 +1005,51 @@ function renderRedraw(r) {
   }
   flashedRedraw = r.redrawCount;
 
-  const key = JSON.stringify([r.redrawCount, r.scrapCount, r.groups, r.removals]);
+  const key = JSON.stringify([r.redrawCount, r.scrapCount, r.groups, r.killPlan]);
   if (key === redrawShown) return;
   redrawShown = key;
 
   const body = el('div');
   const total = r.scrapCount + r.groups.reduce((n, g) => n + g.sketches.length, 0);
   const chips = el('div', 'summary-chips');
-  chips.append(statChip(r.redrawCount, 'Redraw'), statChip(total, 'Sketches'), statChip(r.scrapCount, 'Scrap'), statChip(newCount, 'New', newCount > 0));
+  const newChip = statChip(newCount, 'New', newCount > 0);
+  if (newCount > 0) {
+    // Jump to the first new sketch, opening its rarity if it was closed.
+    newChip.classList.add('clickable');
+    newChip.title = 'Show the new sketches';
+    newChip.addEventListener('click', () => {
+      const first = $('redraw-body').querySelector('.sketch-row.new');
+      if (!first) return;
+      first.closest('details').open = true;
+      first.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    });
+  }
+  chips.append(statChip(r.redrawCount, 'Redraw'), statChip(total, 'Sketches'), statChip(r.scrapCount, 'Scrap'), newChip);
   body.append(chips);
-  if (r.removals && r.removals.plan) body.append(killPlanGroup(r.removals.plan));
-  if (r.removals) body.append(removalsGroup(r.removals));
+  // In universes where a first win removes a sketch, the kill plan on Beat orders those wins; point there.
+  if (r.killPlan) {
+    const link = el('button', 'jump-row');
+    link.type = 'button';
+    link.append(icon('target'), el('span', 'jump-text', 'What to fight, in what order: Kill plan on Beat'), icon('arrow'));
+    link.addEventListener('click', () => {
+      selectTab('beat');
+      requestAnimationFrame(() => {
+        const plan = $('beat-body').querySelector('details[data-id="beat:killplan"]');
+        if (plan) { plan.open = true; plan.scrollIntoView({ block: 'start' }); }
+      });
+    });
+    body.append(link);
+  }
 
+  const unrolled = [];
   for (const g of r.groups) {
     const title = RARITY_NAME[g.rarity];
+    // A rarity that can't roll yet and has nothing in this Redraw gets one line at the end, not a section.
+    if (!(g.chance > 0) && !g.sketches.length) { unrolled.push(`${title} ${g.unlockedCount}/${g.total}`); continue; }
     const fresh = g.sketches.filter((s) => s.isNew).length;
     const pills = [pill(String(g.sketches.length))];
     if (fresh) pills.push(pill(`${fresh} new`, 'accent'));
-    const details = group(`redraw:${title}`, title, { open: g.chance > 0 || g.sketches.length > 0, pills, dot: `r-${g.rarity}` });
+    const details = group(`redraw:${title}`, title, { pills, dot: `r-${g.rarity}` });
     const list = el('div', 'items');
     list.append(el('div', 'meta-line', `${Math.round(g.chance * 10) / 10}% roll chance · ${g.unlockedCount}/${g.total} unlocked`
       + (g.furthest ? ` · furthest #${g.furthest.place} ${g.furthest.name}` : '')));
@@ -1059,6 +1058,7 @@ function renderRedraw(r) {
     details.append(list);
     body.append(details);
   }
+  if (unrolled.length) body.append(el('p', 'foot-note', `Not rolling yet (0% chance): ${unrolled.join(' · ')} unlocked.`));
   swapBody('redraw', body);
 }
 

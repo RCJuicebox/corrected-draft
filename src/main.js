@@ -239,7 +239,7 @@ ipcMain.handle('strategy', (_e, opts) => {
 });
 
 // ---------- Redraw tab ----------
-// First-win removals for the Redraw tab (universes with that rule only). The win chances come
+// First-win removals for the Beat tab's kill plan (universes with that rule only). The win chances come
 // from the fight simulator, so they are worked out once per save write, not on every 2 s poll.
 let chanceCache = { mtime: -1, chances: {} };
 // Worked out once per save write: win chances for every unbeaten sketch and the kill plan.
@@ -263,7 +263,10 @@ ipcMain.handle('redraw', () => {
   try {
     const state = readSaveState();
     if (!state) return { ok: false, error: 'No Rejected Draft save found yet.' };
-    return { ok: true, ...redrawList(state, strategyData.sketchInfo), removals: removalsFor(state), saveAgeMs, readAt: Date.now() };
+    // First-win removals and the kill plan are on the Beat tab; here only whether there is one, for its link.
+    let killPlan = false;
+    try { const rm = removalsFor(state); killPlan = Boolean(rm && rm.plan); } catch { /* no link this time */ }
+    return { ok: true, ...redrawList(state, strategyData.sketchInfo), killPlan, saveAgeMs, readAt: Date.now() };
   } catch (err) {
     return { ok: false, retry: true, error: `Could not read the save: ${err.message}` };
   }

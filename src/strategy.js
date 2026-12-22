@@ -2614,9 +2614,12 @@ function meditationPicks(ctx, rarity) {
 // Which sketch in this run to meditate on before Artist tries: the one most likely to land the
 // stats that raise your odds at the fight target. Memoized with the retry target.
 let medMemo = { key: null, value: null };
-// What a gold result on each stat is worth at the fight target, kept per target: every
-// meditatable stat any sketch here has, 1,500 fights each, a little per reading.
-let medGain = { key: null, base: 0, gain: {} };
+// What a gold result on each stat is worth at the fight target: every meditatable stat any sketch
+// here has, 1,500 fights each, a little per reading. During a run your ATK and HP (and so the target)
+// move every few minutes, faster than a full set can be measured; throwing the set away on each move
+// meant the pick never showed. So a move keeps the measured gains (stale, re-measured oldest first)
+// and only stats never measured hold the pick back.
+let medGain = { key: null, base: 0, gain: {}, at: {}, fine: new Set(), rev: 0 };
 // P: the stats the retry target was found at; with any other stats the target means nothing
 // (your stats now, early in a run, at that ATK multiple can win 0%, and every gain reads 0).
 function meditationPick(ctx, sk, u, fightAt, P = ctx.P) {
@@ -2629,7 +2632,11 @@ function meditationPick(ctx, sk, u, fightAt, P = ctx.P) {
   const opts = { budgetMs: 1e9, maxRuns: 1500, raw: true };
   const gkey = [u.id, retry.atk, retry.hp, Math.round(lg(P.attack) * 20), Math.round(lg(P.maxHp) * 20), gold].join('|');
   const fineOpts = { ...opts, maxRuns: 6000 };
-  if (medGain.key !== gkey) medGain = { key: gkey, base: longShot(P0, sk, u, ctx.ta, fineOpts).winRate, gain: {}, fine: new Set() };
+  if (medGain.key !== gkey) {
+    // Same universe: keep what was measured (each gain is against its own base), re-measure later.
+    const keep = medGain.key && medGain.key.split('|')[0] === String(u.id);
+    medGain = { key: gkey, base: longShot(P0, sk, u, ctx.ta, fineOpts).winRate, gain: keep ? medGain.gain : {}, at: keep ? medGain.at : {}, fine: new Set(), rev: medGain.rev + 1 };
+  }
   const base = medGain.base;
   // Only sketches you can still open Meditation on: in this run's list, not hidden, not maxed.
   const won = ctx.state.sketchVictories || {};
@@ -2638,24 +2645,32 @@ function meditationPick(ctx, sk, u, fightAt, P = ctx.P) {
     .map((id) => ctx.info.get(id)).filter(Boolean);
   const stats = [...new Set(sketches.flatMap((x) => Object.keys(x.stats || {})))].filter((k) => meditatable(ctx, k) && (P[k] || 0) > 0);
   const t0 = Date.now();
-  for (const k of stats) {
-    if (k in medGain.gain) continue;
-    if (Date.now() - t0 > 600) break;
-    medGain.gain[k] = Math.max(0, longShot({ ...P0, [k]: P0[k] * gold }, sk, u, ctx.ta, opts).winRate - base);
-  }
   const gain = medGain.gain;
-  // Then the ones that look useful again with more fights, so their order is not down to luck.
-  let unmeasured = stats.filter((k) => !(k in gain)).length;
+  const measure = (k, o) => {
+    gain[k] = Math.max(0, longShot({ ...P0, [k]: P0[k] * gold }, sk, u, ctx.ta, o).winRate - base);
+    medGain.at[k] = gkey;
+    medGain.rev++;
+  };
+  // First every stat never measured, then the ones measured at an earlier target, then the ones that
+  // look useful again with more fights, so their order is not down to luck.
+  for (const k of stats) {
+    if (k in gain) continue;
+    if (Date.now() - t0 > 600) break;
+    measure(k, opts);
+  }
+  const unmeasured = stats.filter((k) => !(k in gain)).length;
   if (!unmeasured) {
-    const again = stats.filter((k) => gain[k] >= 0.01 && !medGain.fine.has(k));
-    for (const k of again) {
+    for (const k of stats.filter((s) => medGain.at[s] !== gkey)) {
       if (Date.now() - t0 > 600) break;
-      gain[k] = Math.max(0, longShot({ ...P0, [k]: P0[k] * gold }, sk, u, ctx.ta, fineOpts).winRate - base);
+      measure(k, opts);
+    }
+    for (const k of stats.filter((s) => medGain.at[s] === gkey && gain[s] >= 0.01 && !medGain.fine.has(s))) {
+      if (Date.now() - t0 > 600) break;
+      measure(k, fineOpts);
       medGain.fine.add(k);
     }
-    unmeasured = again.filter((k) => !medGain.fine.has(k)).length;
   }
-  const key = [gkey, sketches.map((x) => x.id).join(','), Object.keys(gain).length, medGain.fine.size].join('|');
+  const key = [gkey, sketches.map((x) => x.id).join(','), medGain.rev].join('|');
   if (medMemo.key === key) return medMemo.value;
   let best = null;
   for (const x of sketches) {
@@ -3937,12 +3952,20 @@ function beatLater(ctx) {
   const u = ctx.universe;
   if (!u || ctx.mv.currentUniverseArtistDefeated) return [];
   const { rows } = beatCandidates(ctx);
+  // Its odds are at your best run's stats (what a run is built toward); the kill plan's are at your
+  // stats now, so both are given here to keep the two tabs' numbers from looking like they disagree.
+  const known = new Map(ctx.fights.map((f) => [f.id, f.winRate]));
+  const nowChance = (r) => (known.has(r.id) ? known.get(r.id) : ctx.info.has(r.id) ? estimateFight(ctx.P, asFought(ctx.state, ctx.info.get(r.id)), ctx.universe, ctx.ta).winRate : null);
   return rows.filter((r) => r.chance < BEATABLE && r.statValue > 0).sort((a, b) => b.statValue - a.statValue).slice(0, 6)
-    .map((r) => ({ kind: 'locked', text: `${r.name} (${r.rarity}): you win ${Math.round(r.chance * 100)}%`,
-      sub: `${gainsText(r.gains)}${r.isNew ? ', new to your Glossary' : ''}. Left out of the plan until you can beat it.` }));
+    .map((r) => {
+      const now = nowChance(r);
+      const nowText = now === null || Math.round(now * 100) === Math.round(r.chance * 100) ? '' : ` (${Math.round(now * 100)}% with your stats now)`;
+      return { kind: 'locked', text: `${r.name} (${r.rarity}): ${Math.round(r.chance * 100)}% at your best run's stats${nowText}`,
+        sub: `${gainsText(r.gains)}${r.isNew ? ', new to your Glossary' : ''}. Left out of the plan until a run can beat it ${Math.round(BEATABLE * 100)}% of the time.` };
+    });
 }
 
-// What the Redraw tab's kill plan (killplan.js) needs from the save: your win chance on every
+// What the Beat tab's kill plan (killplan.js) needs from the save: your win chance on every
 // sketch not beaten yet, and, while the Artist tool is still to buy, what one win and a maxed
 // sketch would pay toward it (with your best brush for that currency on).
 function killPlanInputs(state, data, history = []) {
@@ -3997,9 +4020,10 @@ function killPlanInputs(state, data, history = []) {
   const cfg = state.autoRedrawConfig || {};
   if (softcap) softcap.autoRedraw = (ctx.mv.firstClearPerkIds || []).includes('auto-redraw') ? { on: Boolean(cfg.enabled && cfg.softcapEnabled), tier: Number(cfg.softcapTier) || null } : null;
   // Roughly how many times your current ATK and HP a sketch you can't beat takes; null when even
-  // 30× doesn't do it (it needs something else, such as an immunity).
+  // 100× doesn't do it (it needs something else, such as an immunity). Late in a universe your best
+  // run can be 30× or more of your stats early in a run, so 30× alone would call those unbeatable.
   const need = (id) => {
-    for (const m of [1.5, 2, 3, 5, 10, 30]) {
+    for (const m of [1.5, 2, 3, 5, 10, 30, 100]) {
       const P = { ...ctx.P, attack: num(ctx.P.attack) * m, maxHp: num(ctx.P.maxHp) * m };
       if (estimateFight(P, asFought(state, ctx.info.get(id)), ctx.universe, ctx.ta).winRate >= 0.1) return m;
     }

@@ -181,7 +181,7 @@ value = base ^ (1 + RewardExponent)                  (the exponent only applies 
   - The pick is deterministic: a reservoir sample seeded by FNV-1a of the beaten id and
     `sketchRemovalSeed`.
   - Removed sketches come back at the next Redraw.
-  - The Redraw tab shows this list.
+  - The Beat tab's Kill plan orders first wins so removals land on junk.
 - **Preserved skills on reincarnation.** Each universe in `completedUniverseIds` keeps its
   `firstClear.preservedSkills` at the higher of the current level and the stored level.
 
