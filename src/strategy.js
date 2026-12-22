@@ -621,25 +621,45 @@ function milestoneGoal(ctx) {
   return near ? near.c : null;
 }
 
-// The sketch to farm for that milestone: most of the currency per second of fighting, counting
-// how far repeat wins have already decayed.
+// The sketch to farm for that milestone: most of the currency per second of fighting (one fight is
+// 1 + Victory Lap victories, each decayed by the wins before it), among the ones whose remaining
+// wins pay at least USEFUL_SHARE of what is left. Pay is the game's: multipliers, exponent, feats,
+// boost and the brush the fight gets. A big base amount alone misled it: Demon Hand's Spray ×66.6
+// a win looked best per second, but its whole run pays about 1M of a 3B gap.
+const USEFUL_SHARE = 0.01;
 function milestoneTarget(ctx) {
   const goal = milestoneGoal(ctx);
   if (!goal) return null;
   const cur = goal.currency;
-  const decay = Number(ctx.fund.rewardDecay) || 0;
-  const amount = (f) => (f.rewards.find((r) => r.currency === cur) || {}).amount || 0;
-  const brush = (f) => { const x = ctx.info.get(f.id); return x ? Math.pow(10, autoBrushLog(ctx, x, cur)) : 1; };
-  const rate = (f) => amount(f) * brush(f) / (1 + f.wins * decay) / Math.max(1, f.ttk);
-  const payers = ctx.fights.filter((f) => amount(f) > 0);
-  const beatable = payers.filter((f) => f.verdict === 'win' || f.verdict === 'slow').sort((a, b) => rate(b) - rate(a));
-  const nearest = payers.filter((f) => f.verdict === 'close' || f.verdict === 'lose').sort(nearerFirst)[0] || null;
+  const d = Number(ctx.fund.rewardDecay) || 0;
+  const perFight = 1 + Math.max(0, Number(ctx.fund.extraVictoriesPerWin) || 0);
+  const decayed = (from, to) => { let t = 0; for (let k = from; k < to; k++) t += 1 / (1 + k * d); return t; };
   const need = ctx.thresholds[goal.milestone];
+  const leftLog = goal.earnedLog === -Infinity ? need : goal.earnedLog >= need ? -Infinity : need + Math.log10(1 - Math.pow(10, goal.earnedLog - need));
+  const payers = [];
+  for (const f of ctx.fights) {
+    const x = ctx.info.get(f.id);
+    const winLog = x ? fightRewardLog(ctx, x, cur) : -Infinity;
+    if (winLog === -Infinity) continue;
+    const wins = Math.max(0, f.wins || 0);
+    const rest = decayed(wins, ctx.maxVictories);
+    payers.push({ f, restLog: rest > 0 ? winLog + Math.log10(rest) : -Infinity,
+      rateLog: winLog + Math.log10(Math.max(1e-12, decayed(wins, Math.min(ctx.maxVictories, wins + perFight)))) - Math.log10(Math.max(1, f.ttk)) });
+  }
+  const share = (p) => Math.pow(10, p.restLog - leftLog);
+  const open = payers.filter((p) => p.restLog > -Infinity && (p.f.verdict === 'win' || p.f.verdict === 'slow'));
+  const useful = open.filter((p) => share(p) >= USEFUL_SHARE).sort((a, b) => b.rateLog - a.rateLog);
+  const biggest = open.slice().sort((a, b) => b.restLog - a.restLog)[0] || null;
+  const allLog = open.reduce((t, p) => addLog(t, p.restLog), -Infinity);
+  const nearest = payers.filter((p) => p.f.verdict === 'close' || p.f.verdict === 'lose').map((p) => p.f).sort(nearerFirst)[0] || null;
   const left = Math.pow(10, need - goal.earnedLog);
-  return { goal, cur, best: beatable[0] || null, second: beatable[1] || null, nearest,
-    proven: beatable.find((f) => f.wins > 0) || null,
+  const pick = (p) => (p ? { ...p.f, restLog: p.restLog, share: share(p) } : null);
+  return { goal, cur, best: pick(useful[0]), second: pick(useful[1]), nearest, leftLog,
+    tooSmall: open.length > 0 && !useful.length, biggest: pick(biggest), allLog, allShare: Math.pow(10, allLog - leftLog),
+    proven: pick(useful.find((p) => p.f.wins > 0)),
     progress: `${cur} earned this Redraw: ${fmtLog(goal.earnedLog)} of ${fmtLog(need)}${Number.isFinite(left) ? ` (${left < 10 ? left.toFixed(1) : Math.round(left)}× to go)` : ''}.` };
 }
+const shareText = (x) => (x >= 0.995 ? 'all' : x < 0.01 ? 'under 1%' : `${Math.round(x * 100)}%`);
 
 // "At the current rate (generators included) about X to go", or a note that it isn't growing.
 function etaText(ctx, cur, targetLog) {
@@ -654,6 +674,10 @@ function milestoneTargetItem(ctx) {
   const t = milestoneTarget(ctx);
   if (!t) return null;
   const label = `${t.cur} Milestone ${t.goal.milestone + 1}`;
+  if (!t.best && t.tooSmall) {
+    return { kind: 'tip', text: `No sketch you can beat pays enough ${t.cur} for ${label}.`,
+      sub: `All their remaining wins together pay about ${fmtLog(t.allLog)} of the ${fmtLog(t.leftLog)} still needed (${shareText(t.allShare)}); the most is ${t.biggest.name}'s ${fmtLog(t.biggest.restLog)}. ${t.progress} ${etaText(ctx, t.cur, ctx.thresholds[t.goal.milestone])}${t.nearest ? ` ${t.nearest.name} pays ${t.cur} too once you can beat it.` : ''}` };
+  }
   if (!t.best) {
     return { kind: 'tip', text: `No sketch you can beat pays ${t.cur} yet (${label}).`,
       sub: `${t.nearest ? `Nearest: ${t.nearest.name} (${t.nearest.verdict === 'close' ? `wins ${Math.round(t.nearest.winRate * 100)}%` : 'not winnable yet'}). ` : `Nothing in this Redraw pays ${t.cur}. `}${t.progress} ${etaText(ctx, t.cur, ctx.thresholds[t.goal.milestone])}` };
@@ -666,10 +690,10 @@ function milestoneTargetItem(ctx) {
     // Never beaten this Redraw: the estimate is all there is, and it ignores most special stats.
     const tricks = Object.keys((ctx.info.get(f.id) || {}).stats || {}).filter((k) => !BASIC_STATS.has(k)).map(camelWords);
     return { kind: 'do', text: `Try ${f.name} for ${label}.`,
-      sub: `It would pay the most ${t.cur} per second, but you have not beaten it this Redraw. The estimate says a likely win (~${fmtSecs(f.ttk)} a fight)${tricks.length ? `, though it does not model its ${tricks.slice(0, 4).join(', ')}` : ''}. ${t.proven ? `If it goes badly, farm ${t.proven.name} instead (${t.proven.wins}/${ctx.maxVictories} wins). ` : ''}${t.progress}${t.nearest ? ` ${t.nearest.name} pays ${t.cur} too once you can beat it.` : ''}` };
+      sub: `It would pay the most ${t.cur} per second (its wins pay about ${fmtLog(f.restLog)}, ${shareText(f.share)} of what is left), but you have not beaten it this Redraw. The estimate says a likely win (~${fmtSecs(f.ttk)} a fight)${tricks.length ? `, though it does not model its ${tricks.slice(0, 4).join(', ')}` : ''}. ${t.proven ? `If it goes badly, farm ${t.proven.name} instead (${t.proven.wins}/${ctx.maxVictories} wins). ` : ''}${t.progress}${t.nearest ? ` ${t.nearest.name} pays ${t.cur} too once you can beat it.` : ''}` };
   }
   return { kind: 'do', text: `Target ${f.name} for ${label}.`,
-    sub: `It pays the most ${t.cur} per second of the sketches you can beat (${f.wins}/${ctx.maxVictories} wins, ~${fmtSecs(f.ttk)} a fight). ${t.progress}${audit}${t.second ? ` Next best: ${t.second.name}.` : ''}${t.nearest ? ` ${t.nearest.name} pays ${t.cur} too once you can beat it.` : ''}` };
+    sub: `It pays the most ${t.cur} per second of the sketches you can beat (${f.wins}/${ctx.maxVictories} wins, ~${fmtSecs(f.ttk)} a fight; its remaining wins pay about ${fmtLog(f.restLog)}, ${shareText(f.share)} of what is left). ${t.progress}${audit}${t.second ? ` Next best: ${t.second.name}.` : ''}${t.nearest ? ` ${t.nearest.name} pays ${t.cur} too once you can beat it.` : ''}` };
 }
 
 // Sketches that killed the player several times in the last few minutes.
