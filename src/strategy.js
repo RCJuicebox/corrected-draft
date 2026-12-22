@@ -3123,6 +3123,7 @@ function activeSoftcapTarget(ctx) {
 const BEAT_W = { attack: 1, maxHp: 0.6 }; // ATK matters most against the Artists; HP keeps you up
 const GLOSS_VALUE = { scrap: 0.01, rough: 0.03, framed: 0.1, opus: 0.33, masterpiece: 1 }; // `Mh`
 const KEEP_CHANCE = 0.4; // a sketch already guaranteed keeps its place down to this chance
+const LATE_SHARE = 0.5; // worth counted for a guarantee you can only beat at the end of a run (not at half your best run's ATK and HP)
 const SWAP_GAIN = 0.05; // Artist win-rate points a new guarantee must add over the one it replaces (less is noise)
 const BEATABLE = 0.6; // late-run win chance treated as beatable in a run built for it
 
@@ -3781,15 +3782,23 @@ function beatEveryRunItems(ctx) {
   // One already picked stays in at a lower chance: odds near the line move from reading to reading.
   const okChance = (r) => r.chance >= (isSel(r) ? KEEP_CHANCE : BEATABLE);
   const wrongIds = new Set(wrongBrushFights(ctx).map((f) => f.id));
+  // A pick only pays if you beat it well before the run ends: one you can't win at half your best
+  // run's ATK and HP falls only at the very end, when its rewards have little run left to help
+  // with other kills (Dark Tater: 0% at half, 100% at full; Tockies: 90% at 1%).
+  const best = planStats(ctx);
+  const half = { ...best, attack: num(best.attack) / 2, maxHp: num(best.maxHp) / 2 };
+  const soonMemo = new Map();
+  const winsSoon = (r) => {
+    if (!soonMemo.has(r.id)) soonMemo.set(r.id, estimateFight(half, ctx.info.get(r.id), ctx.universe, ctx.ta).winRate >= (isSel(r) ? KEEP_CHANCE : BEATABLE));
+    return soonMemo.get(r.id);
+  };
   if (cm) {
     const room = { rough: num(ctx.fund.roughSketches), framed: num(ctx.fund.framedSketches) };
     const cands = rows.filter((r) => (r.rarity === 'rough' || r.rarity === 'framed') && rollable(ctx, r.rarity) && okChance(r)
       && !PARAGON_CHAIN.includes(r.id) && guaranteeable(ctx, r.id, new Set()));
-    // A pick only pays if you beat it well before the run ends, so the ones you win at half your
-    // best run's ATK and HP go first; harder ones only add what those can't reach.
-    const best = planStats(ctx);
-    const half = { ...best, attack: num(best.attack) / 2, maxHp: num(best.maxHp) / 2 };
-    const soon = new Set(cands.filter((r) => estimateFight(half, ctx.info.get(r.id), ctx.universe, ctx.ta).winRate >= (isSel(r) ? KEEP_CHANCE : BEATABLE)).map((r) => r.id));
+    // The ones you win at half your best run's ATK and HP go first; harder ones only add what
+    // those can't reach.
+    const soon = new Set(cands.filter(winsSoon).map((r) => r.id));
     // Between picks that reach the same milestones: one you already have, then the easiest.
     const toughness = (id) => { const s = (ctx.info.get(id) || {}).stats || {}; return lg(s.maxHp) + lg(s.attack); };
     const better = (x, y) => (isSel(x) !== isSel(y) ? isSel(x) : toughness(x.id) < toughness(y.id));
@@ -3840,8 +3849,19 @@ function beatEveryRunItems(ctx) {
     const slots = num(ctx.fund[`${rar}Sketches`]);
     if (!slots || !rollable(ctx, rar)) continue;
     // Ranked by worth, with a head start for the ones you have: a swap has to be worth it.
-    const edge = (r) => r.value + (W && isSel(r) ? SWAP_GAIN : 0);
+    // A late one (see winsSoon) counts at LATE_SHARE of its worth; the tool payer keeps its slot.
+    const late = (r) => !r.toolSource && !winsSoon(r);
+    const worth = (r) => r.value * (late(r) ? LATE_SHARE : 1);
+    const edge = (r) => worth(r) + (W && isSel(r) ? SWAP_GAIN : 0);
     const pool = rows.filter((r) => r.rarity === rar && (okChance(r) || r.toolSource)).sort((a, b) => edge(b) - edge(a));
+    const pickText = (p) => {
+      if (!late(p)) return rowText(p);
+      const t = rowText(p);
+      return t.endsWith(')') ? `${t.slice(0, -1)}, late in a run: counts half)` : `${t} (late in a run: counts half)`;
+    };
+    // Said only when it changed the picks: a late sketch that would have made the cut on full worth.
+    const byFull = pool.slice().sort((a, b) => (b.value + (W && isSel(b) ? SWAP_GAIN : 0)) - (a.value + (W && isSel(a) ? SWAP_GAIN : 0)));
+    const lateCut = byFull.slice(0, slots).filter(late);
     const picks = [...conceptPicks[rar]];
     let used = picks.length;
     const chosen = new Set([...chosenAll, ...picks.map((p) => p.id)]);
@@ -3871,7 +3891,7 @@ function beatEveryRunItems(ctx) {
     const drop = cur.filter((id) => !want.has(id)).map((id) => sketchName(ctx, id));
     items.push({ kind: add.length ? 'do' : 'ok',
       text: add.length ? `Guaranteed ${label} (${slots}): add ${add.map((p) => p.name).join(', ')}` : `Guaranteed ${label} (${slots}): already right`,
-      sub: `${drop.length ? `Drop ${drop.join(', ')}. ` : ''}The ${slots}: ${[...picks.map((p) => (conceptWhy.has(p.id) ? `${p.name} (for QE: ${conceptWhy.get(p.id).join(', ')})` : rowText(p))), ...kept.map((id) => `${sketchName(ctx, id)} (keep: nothing better you can guarantee)`)].join('; ')}. ${conceptPicks[rar].length ? 'The QE picks count a full run of their wins, together. ' : ''}${conceptPicks[rar].some((p) => wrongIds.has(p.id)) ? `${conceptPicks[rar].filter((p) => wrongIds.has(p.id)).map((p) => p.name).join(' and ')} ${conceptPicks[rar].filter((p) => wrongIds.has(p.id)).length > 1 ? 'pay' : 'pays'} that only with your reward presets in the order Brushes › Presets shows (see Do now). ` : ''}${weightsNote(W, measuring)} Once set, these stay: a change is only suggested for another milestone${W ? ` or ${Math.round(SWAP_GAIN * 100)}+ points` : ''}. Only sketches beaten in this universe can be guaranteed; the picks apply from your next Redraw.` });
+      sub: `${drop.length ? `Drop ${drop.join(', ')}. ` : ''}The ${slots}: ${[...picks.map((p) => (conceptWhy.has(p.id) ? `${p.name} (for QE: ${conceptWhy.get(p.id).join(', ')})` : pickText(p))), ...kept.map((id) => `${sketchName(ctx, id)} (keep: nothing better you can guarantee)`)].join('; ')}. ${conceptPicks[rar].length ? 'The QE picks count a full run of their wins, together. ' : ''}${conceptPicks[rar].some((p) => wrongIds.has(p.id)) ? `${conceptPicks[rar].filter((p) => wrongIds.has(p.id)).map((p) => p.name).join(' and ')} ${conceptPicks[rar].filter((p) => wrongIds.has(p.id)).length > 1 ? 'pay' : 'pays'} that only with your reward presets in the order Brushes › Presets shows (see Do now). ` : ''}${weightsNote(W, measuring)}${lateCut.length ? ` ${lateCut.map((r) => r.name).join(' and ')} ${lateCut.length > 1 ? 'count' : 'counts'} half: you can't beat ${lateCut.length > 1 ? 'them' : 'it'} at half your best run's ATK and HP, so ${lateCut.length > 1 ? 'they fall' : 'it falls'} only at the end of a run, with little run left for the rewards to help other kills.` : ''} Once set, these stay: a change is only suggested for another milestone${W ? ` or ${Math.round(SWAP_GAIN * 100)}+ points` : ''}. Only sketches beaten in this universe can be guaranteed; the picks apply from your next Redraw.` });
   }
   const ceiling = runCeilingItem(ctx);
   if (ceiling) items.push(ceiling);
