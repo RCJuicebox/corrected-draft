@@ -2534,6 +2534,21 @@ function retryTarget(ctx, sk, u, P = ctx.P) {
 // The Artist fight as it stands: your odds now, and the ATK and HP it takes to be worth retrying
 // (`retryTarget`, from your best run's stats). A lost try costs seconds and a Redraw costs hours, so
 // from `goal` on the advice is to fight and keep the run. Null when there is no Artist left here.
+// The stats the Artist target is worked out on: one run's own, never a mix. The game's best-run
+// record keeps each stat's best across all runs, so it pairs this run's ATK and HP with another
+// run's Haste, Frailty or Leap, and a target from it said 11% a try where you won none. So: this
+// run once it is a real run (its other stats are what you would fight with), before that the last
+// real run here (a fresh run's stats are all still low), and the record only with neither.
+function artistStats(ctx) {
+  if (ctx.runMinutes >= REAL_RUN_MIN) return { P: ctx.P, from: 'run', label: 'this run' };
+  const last = runShares.last;
+  if (last && ctx.universe && last.universe === ctx.universe.id && last.P && num(last.P.attack) > 0) {
+    // Only its numbers are kept: a stat it had at 0 is 0, the rest (immunities) come from now.
+    const P = Object.fromEntries(Object.entries(ctx.P).filter(([, v]) => typeof v !== 'number'));
+    return { P: { ...P, ...last.P }, from: 'last', label: 'your last full run' };
+  }
+  return { P: planStats(ctx), from: 'best', label: 'your best run' };
+}
 function artistOdds(ctx) {
   if (ctx.artistOdds !== undefined) return ctx.artistOdds;
   ctx.artistOdds = null;
@@ -2542,7 +2557,8 @@ function artistOdds(ctx) {
   const homeLevel = ctx.state.gameMode === 'standard' ? Number(ctx.mv.homeArtistDifficulty) || 0 : 0;
   const sk = { id: `artist:${u.id}`, stats: artistAt(u.artistStats, homeLevel) };
   const goal = artistGoal(ctx);
-  const PP = planStats(ctx);
+  const src = artistStats(ctx);
+  const PP = src.P;
   const target = retryTarget(ctx, sk, u, PP);
   // A quick look first; the long count only when there is something to count.
   let now = longShot(ctx.P, sk, u, ctx.ta, { budgetMs: 1e9, maxRuns: 200, raw: true });
@@ -2558,7 +2574,7 @@ function artistOdds(ctx) {
     const h = Math.max(at.atk > atk ? (g.atk > 0 ? Math.log10(at.atk / atk) / g.atk : Infinity) : 0, at.hp > hp ? (g.hp > 0 ? Math.log10(at.hp / hp) / g.hp : Infinity) : 0);
     if (h <= 4) nearHours = h;
   }
-  ctx.artistOdds = { sk, goal, PP, target, at, now, unlocked, enough, ready: unlocked && enough, nearHours: unlocked ? nearHours : null };
+  ctx.artistOdds = { sk, goal, PP, from: src.from, label: src.label, target, at, now, unlocked, enough, ready: unlocked && enough, nearHours: unlocked ? nearHours : null };
   return ctx.artistOdds;
 }
 const oddsText = (w) => (w >= 0.995 ? '100%' : w >= 0.1 ? `${Math.round(w * 100)}%` : w >= 0.001 ? `${(w * 100).toFixed(1)}%` : w > 0 ? 'under 0.1%' : '0%');
@@ -2816,7 +2832,7 @@ function universePlan(ctx) {
           sub: `That is ${triesText(a.now.winRate, a.now.avgFight)}${ctx.state.autoRetryUnlocked ? ' with Auto Retry' : ''}. A lost try costs only time.${beats}` });
       } else {
         items.push({ kind: 'locked', text: `${step++}. The Artist: ${oddsText(a.now.winRate)} a try now; ${best ? `fight it from ${best}` : 'even ATK ×30 and HP ×10 of your best run is not enough'}.`,
-          sub: `${best ? `That wins about ${oddsText(a.target.winRate)} a try, enough${ctx.state.autoRetryUnlocked ? ' on Auto Retry' : ''}: ${triesText(a.target.winRate, a.target.avgFight)}. You have ATK ${fmt(ctx.P.attack)} and HP ${fmt(ctx.P.maxHp)} now; your best run here had ${fmt(a.PP.attack)} and ${fmt(a.PP.maxHp)}${a.target.atk > 1 || a.target.hp > 1 ? `, so it takes ${multText(a.target)} of that` : ''}.` : 'It needs a specific counter.'}${beats}` });
+          sub: `${best ? `That wins about ${oddsText(a.target.winRate)} a try, enough${ctx.state.autoRetryUnlocked ? ' on Auto Retry' : ''}: ${triesText(a.target.winRate, a.target.avgFight)}. ${a.from === 'run' ? `You have ATK ${fmt(ctx.P.attack)} and HP ${fmt(ctx.P.maxHp)} now, so it takes ${multText(a.target)} of that, with this run's other stats as they are` : `You have ATK ${fmt(ctx.P.attack)} and HP ${fmt(ctx.P.maxHp)} now; ${a.label} here had ${fmt(a.PP.attack)} and ${fmt(a.PP.maxHp)}${a.target.atk > 1 || a.target.hp > 1 ? `, so it takes ${multText(a.target)} of that` : ''}`}.` : 'It needs a specific counter.'}${beats}` });
       }
       const md = a.target ? meditationPick(ctx, a.sk, u, a.target, a.PP) : null;
       if (md && (md.top.length || md.unmeasured)) {
@@ -3533,7 +3549,7 @@ function conceptNow(ctx, id) {
 function conceptMode(ctx) {
   const a = artistOdds(ctx);
   if (!a || a.enough) return null;
-  return !a.target || a.target.atk > 1 || a.target.hp > 1 ? { retry: a.target, at: a.at } : null;
+  return !a.target || a.target.atk > 1 || a.target.hp > 1 ? { retry: a.target, at: a.at, label: a.label } : null;
 }
 
 // How far each currency's milestones can get in this run. A run's board is fixed at the Redraw
@@ -3685,8 +3701,8 @@ function beatEveryRunItems(ctx) {
     ctx.conceptPlan = { ids: set, qe: now, mode: cm };
   }
   if (cm) {
-    const reach = cm.retry ? `${multText(cm.retry)} of your best run (ATK ${fmt(cm.at.atk)}, HP ${fmt(cm.at.hp)}) for about ${oddsText(cm.retry.winRate)} a try` : 'far more than your best run';
-    items.push({ kind: 'note', text: 'This run is for QE: the Artist needs more than your best run',
+    const reach = cm.retry ? `${multText(cm.retry)} of ${cm.label} (ATK ${fmt(cm.at.atk)}, HP ${fmt(cm.at.hp)}) for about ${oddsText(cm.retry.winRate)} a try` : `far more than ${cm.label}`;
+    items.push({ kind: 'note', text: `This run is for QE: the Artist needs more than ${cm.label === 'this run' ? 'this run has' : cm.label}`,
       sub: `Beating it takes ${reach}, which comes from QE skills. So guarantees, boosters and the kill plan go first for Concept milestones (each step from M2 is ×1000 QE, and every Redraw starts them over from M0), then for the Artist.` });
   }
   for (const [rar, label] of (!W && measuring && !cm ? [] : [['rough', 'Roughs'], ['framed', 'Frames']])) {
