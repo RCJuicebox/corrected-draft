@@ -2916,16 +2916,21 @@ function winChances(state, data, ids) {
 
 // The softcap tier to Redraw at while playing actively. Same rule as qeGrowth: Redraw once this
 // run adds to lifetime QE (the next softcap base) more slowly than its own average. It projects
-// forward from your QE rate over the last ~10 minutes with that rate held flat (before the softcap
-// divisor), so it is a floor: if the rate is still climbing, the target moves up as you play.
-// Each tier divides QE gain by 2n, and every 10th by 10d·n, so time per tier grows about ×4.
+// forward from how fast pending QE multiplied over the last ~10 minutes (before the softcap
+// divisor), as a power of run time: QE made so far ∝ t^k, so its doubling time grows in step
+// with the run, as runs do. (It held the rate flat, and said "about 2 days" for what was 40
+// minutes away while pending doubled every 5.) Each tier divides QE gain by 2n, and every 10th
+// by 10d·n.
 function activeSoftcapTarget(ctx) {
   const c = (ctx.universe && ctx.universe.constraints) || {};
   if (c.quintessenceRedrawMinutesDivisor) return null; // timed by run minutes instead
   const base = ctx.redrawCount === 0 ? ctx.softcapBaseLog : ctx.lifetimeLog;
   if (!(base > -Infinity) || !(ctx.pendingLog > -Infinity) || !(ctx.runMinutes > 1)) return null;
-  const pts = (ctx.history || []).filter((h) => h.redrawCount === ctx.redrawCount && h.pendingLog > -Infinity && ctx.now - h.t >= 300000)
-    .sort((a, b) => b.t - a.t);
+  const run = (ctx.history || []).filter((h) => h.redrawCount === ctx.redrawCount && h.pendingLog > -Infinity).sort((a, b) => a.t - b.t);
+  // A Temporal Skip adds QE at once, which is not a pace: count from the last one used.
+  let since = 0;
+  for (let i = 1; i < run.length; i++) if (num(run[i].skips) < num(run[i - 1].skips) - 0.5) since = i;
+  const pts = run.slice(since).filter((h) => ctx.now - h.t >= 300000).sort((a, b) => b.t - a.t);
   const from = pts.find((h) => ctx.now - h.t >= 600000) || pts[pts.length - 1];
   if (!from) return null;
   const n = ctx.softcapN;
@@ -2948,21 +2953,28 @@ function activeSoftcapTarget(ctx) {
     }
     return w;
   };
-  const r = work(P0, P1) / ((ctx.now - from.t) / 60000);
+  // Raw QE made this run (pending with the divisors taken out), then and now, and the power k
+  // that joins them: W(t) = W1·(t/t1)^k, its rate k·W/t.
+  const t1 = ctx.runMinutes, t0 = t1 - (ctx.now - from.t) / 60000;
+  const W0 = work(0, P0), W1 = work(0, P1);
+  const k = t0 > 0 && W0 > 0 ? Math.log(W1 / W0) / Math.log(t1 / t0) : 1;
+  const tAt = (W) => t1 * Math.pow(W / W1, 1 / Math.max(k, 1e-6));
+  const rateAt = (t) => k * W1 * Math.pow(t / t1, k) / t;
+  const r = rateAt(t1);
   // Walk forward in small steps of pending QE until the run's marginal growth of ln(lifetime)
   // falls below its average so far.
-  let P = P1, t = ctx.runMinutes, waited = 0;
+  let P = P1, t = t1, W = W1, waited = 0;
   const avg = () => Math.log(1 + P) / t;
-  const marginal = () => r / divOf(tierOf(P)) / (1 + P);
+  const marginal = () => rateAt(t) / divOf(tierOf(P)) / (1 + P);
   const startTier = tierOf(P);
   if (marginal() < avg()) return { now: true, tierNow: startTier, rate: r };
   for (let guard = 0; guard < 20000; guard++) {
-    const k = tierOf(P);
-    const top = k === 0 ? 1 : Math.pow(2, k);
-    const step = Math.max((top - (k === 0 ? 0 : top / 2)) / 50, 1e-9);
-    const dt = Math.min(step, top - P + 1e-12) * divOf(k) / r;
+    const kk = tierOf(P);
+    const top = kk === 0 ? 1 : Math.pow(2, kk);
+    const step = Math.max((top - (kk === 0 ? 0 : top / 2)) / 50, 1e-9);
+    W += Math.min(step, top - P + 1e-12) * divOf(kk);
     P = Math.min(P + step, top + 1e-12);
-    t += dt; waited += dt;
+    t = tAt(W); waited = t - t1;
     if (marginal() < avg() || waited > 7 * 24 * 60) break;
   }
   const tier = tierOf(P);
@@ -2978,7 +2990,7 @@ function activeSoftcapTarget(ctx) {
     const needTier = softcapTier(needLog, base) || 0;
     if (!buys || st.costLog < buys.costLog) {
       buys = { name: st.skill.name, level: st.level + 1, costLog: st.costLog, needTier, inReach: after >= st.costLog,
-        minutes: rel(needLog) > P1 ? work(P1, rel(needLog)) / r : 0 };
+        minutes: rel(needLog) > P1 ? tAt(W1 + work(P1, rel(needLog))) - t1 : 0 };
     }
   }
   return { tier: Math.max(1, tier), tierNow: startTier, pendingLog, minutes: waited, capped: waited > 7 * 24 * 60, rate: r, buys };
@@ -4049,8 +4061,8 @@ function softcapText(ctx, sc, tool) {
       sub: `This run now adds to lifetime QE more slowly than its own average, so a fresh run grows it faster. Going AFK or to bed? Leave it running.${skill}${ar}${hold}` };
   }
   return { text: `Playing actively: Redraw at softcap ${sc.tier}`,
-    sub: `Pending QE ${fmtLog(sc.pendingLog)}, ${sc.capped ? 'over a week' : `about ${fmtSecs(sc.minutes * 60)}`} from now at your rate over the last 10 minutes (${sc.tierNow ? `softcap ${sc.tierNow} now` : 'not at the softcap yet'}). `
-      + `Past it, a fresh run grows lifetime QE faster, because each tier halves QE gain. It is a floor: if your rate is still climbing it moves up. AFK or overnight, leave the run going.${skill}${ar}${hold}` };
+    sub: `Pending QE ${fmtLog(sc.pendingLog)}, ${sc.capped ? 'over a week' : `about ${fmtSecs(sc.minutes * 60)}`} from now at how fast pending QE has been multiplying over the last 10 minutes (${sc.tierNow ? `softcap ${sc.tierNow} now` : 'not at the softcap yet'}). `
+      + `Past it, a fresh run grows lifetime QE faster, because each tier halves QE gain. It counts on that slowing down as the run goes on, as runs do, so it moves when the pace changes (a brush swap, a milestone). AFK or overnight, leave the run going.${skill}${ar}${hold}` };
 }
 
 module.exports = { getArtistCache, setArtistCache, getRunShares, setRunShares, analyze, codeAlerts, featAlerts, estimateFight, averageHitEstimate, winChances, predictWin, killPlanInputs, softcapTier, fmtLog, lg };
