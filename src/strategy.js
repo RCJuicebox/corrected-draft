@@ -2468,6 +2468,7 @@ function universeHere(ctx) {
       const t = firstClearText(ctx, universe);
       if (t) items.push({ kind: 'tip', text: 'First clear here gives', sub: `${t}${universe.preservedSkills.length ? '. Kept skills keep the highest level you reach before reincarnating, so level them up before you leave.' : ''}` });
     }
+    if (universe.id === PR5_ID && completed.has(universe.id)) items.push(...pr5Speedrun(ctx));
     for (const tip of COMMUNITY_TIPS[universe.id] || []) items.push({ kind: 'farm', text: 'Player tip', sub: tip });
     const exp = Math.floor(addLog(ctx.lifetimeLog, ctx.pendingLog));
     if (exp > 0) {
@@ -2475,6 +2476,65 @@ function universeHere(ctx) {
         sub: `Repeat rewards use floor(log10(lifetime + pending QE)); many grow with its square, some linearly. The next step, e${exp + 1}, needs ${fmtLog(exp + 1)} QE in total (now ${fmtLog(addLog(ctx.lifetimeLog, ctx.pendingLog))}). Pending QE counts${c.quintessenceRedrawMinutesDivisor ? ', without the minutes divisor' : ''}, so there is no need to Redraw before reincarnating.` });
     }
   }
+  return items;
+}
+
+// PR5 repeat clears, from the Discord's speedrun reports (20–30 minutes; a 27-minute record before
+// PR1, with a Temporal Skip): quick runs that each earn Wax concept M1, swap to QE and skip, then
+// one deep run for the Artist. Each step names your own presets and checks what this save has.
+// Wax milestones reset at every Redraw until PR1's preserve-wax-charcoal-milestones perk; with it,
+// players skip straight to the QE runs.
+const PR5_ID = 'mv-easy-5';
+const PR5_READY_QE_LOG = Math.log10(5e7); // players: 50–200M QE to spend beats the Artist "in a decent fashion"
+const PR5_READY_ATK = 3000; // and "if you can get like 3k attack you're ready"
+function pr5Speedrun(ctx) {
+  const { mv, state, fund } = ctx;
+  const col = mv.collectibles || {};
+  const usable = usableBrushes(ctx);
+  const limit = Number(((ctx.universe || {}).constraints || {}).brushPresetLimit) || Infinity;
+  const presets = (col.presets || []).slice(0, limit);
+  // The strongest preset for an effect; on a tie, the one Auto loads for that currency's fights.
+  const bestPreset = (key) => presets.reduce((m, p, i) => {
+    if (!p || p.brushIds == null) return m;
+    const v = Number(presetEffects(p, usable)[key]) || 1;
+    const auto = (p.battleCurrencies || []).includes(key.split(':')[1]);
+    return v > 1 && (!m || v > m.v || (v === m.v && auto && !m.auto)) ? { i, v, auto, name: p.name || `preset ${i + 1}` } : m;
+  }, null);
+  const x = (v) => `×${Number(v.toPrecision(3))}`;
+  const named = (b, what) => (b ? `${b.name} (preset ${b.i + 1}, ${what} ${x(b.v)})` : null);
+  const waxR = bestPreset('reward:Wax');
+  const waxC = bestPreset('concept:Wax');
+  const qe = bestPreset('qe');
+  const perks = new Set(mv.firstClearPerkIds || []);
+  const keepsWax = perks.has('preserve-wax-charcoal-milestones');
+  const waxM = (ctx.chain.find((c) => c.currency === 'Wax') || {}).milestone || 0;
+  const hasAuto = perks.has('advanced-brush-settings');
+  const skips = fund.timeSkipsUnlocked ? Math.floor(Number(state.timeSkipCharges) || 0) : 0;
+  const skipMin = Number(fund.timeSkipDurationMinutes) || 30;
+  const atk = Number(ctx.P.attack) || 0;
+  const items = [{ kind: 'note', text: 'PR5 speedrun (repeat clear)',
+    sub: `Players report 20–30 minutes: a few quick runs for QE, then one deep run for the Artist (${fmt(Number((ctx.universe.artistStats || {}).maxHp) || 0)} HP, ${fmt(Number((ctx.universe.artistStats || {}).attack) || 0)} ATK). From the KuzziGames Discord.` }];
+
+  // 1. Wax concept M1 each quick run, unless PR1's perk keeps it.
+  if (keepsWax && waxM >= 1) {
+    items.push({ kind: 'have', text: '1. Wax concept M1: kept across Redraws', sub: 'PR1\'s perk keeps it, so each quick run goes straight to step 2.' });
+  } else {
+    const fpd = ctx.fights.find((f) => f.id === 'fountain_pen_duelist');
+    const board = fpd ? `Fountain Pen Duelist is on this board (${Math.round(fpd.winRate * 100)}% a fight).` : 'Fountain Pen Duelist is not on this board: Redraw for it.';
+    items.push({ kind: waxM >= 1 ? 'have' : 'tip', text: `1. Each quick run: Wax concept M1 first${waxM >= 1 ? ' (done this run)' : ''}`,
+      sub: `Wear ${named(waxR, 'Wax reward') || 'your best Wax reward brush'}. Boost Perspective Block, kill the first rough sketches, then turn Auto-Challenge off and fight Fountain Pen Duelist (Wax 50 a win); one fight is usually enough. Danger Noodle 2–3 times also works.${waxM >= 1 ? '' : ` ${board}`}${keepsWax ? '' : ' Wax milestones reset at every Redraw until you clear PR-Ȧ7Ø9 (PR1); after that this step goes away.'}` });
+  }
+
+  // 2. Concept, then QE, a Temporal Skip and a Redraw; 2–3 times.
+  const pend = (col.pendingBrushes || []).find((b) => Number((b.effects || {}).qe) > (qe ? qe.v : 1));
+  const swap = [waxC ? `${named(waxC, 'Wax concept')} for about 30 seconds` : null, `then ${named(qe, 'QE') || 'your best QE brush'}`].filter(Boolean).join(', ');
+  items.push({ kind: waxM >= 1 || keepsWax ? 'tip' : 'farm', text: '2. Then swap brushes, Temporal Skip, Redraw (2–3 times)',
+    sub: `Wear ${swap}, use a Temporal Skip right after putting on the QE brush (${skipMin} minutes at once), then Redraw. Fight Clockwork Heart while it runs.${hasAuto ? ' Turn Auto off for the swap: the QE preset pays no battle currency, so Auto would replace it at the next fight.' : ''} ${skips ? `You have ${skips} Temporal Skip${skips === 1 ? '' : 's'}.` : 'No Temporal Skips charged: wait about 30 seconds on QE instead.'}${pend ? ` Your waiting brush has QE ×${pend.effects.qe} (vs ${qe ? x(qe.v) : '×1'}): keep it and put it in the QE preset first.` : ''}` });
+
+  // 3. The deep run.
+  const ready = atk >= PR5_READY_ATK ? 'you have the ATK' : ctx.quintessenceLog >= PR5_READY_QE_LOG ? 'you have the QE' : '';
+  items.push({ kind: ready ? 'tip' : 'farm', text: `3. Final run once you have 50–200M QE or about 3K ATK${ready ? ` (${ready})` : ''}`,
+    sub: `Spend the QE on ATK and HP, go deep with Portfolio Review 5, kill Rorschach Bat and boost Six-Fingered Hand, then fight the Artist after Off-Center Portrait. Now: ${fmtLog(ctx.quintessenceLog)} QE to spend, ${fmt(atk)} ATK. "Clear this universe" has your real odds.` });
   return items;
 }
 
@@ -3708,6 +3768,12 @@ function conceptNow(ctx, id, effects = null) {
 // ×71 gets about 1M Spray of a 3B gap where ACR's Acrylic ×38.9 gets 7% of Acrylic's. Null when
 // the default is right (within ×1.5, or under 1% of a gap either way).
 const SWAP_MIN_PTS = 0.0015; // a 1% share of a ×1000 step's gap (CONCEPT_PTS × 3 × CONCEPT_PARTIAL × 1%)
+// A preset's combined effects: its brushes' effects multiply (the game's brush code).
+function presetEffects(p, usable) {
+  const eff = {};
+  for (const b of ((p && p.brushIds) || []).map((bid) => usable.find((u) => u.id === bid)).filter(Boolean)) for (const [k, v] of Object.entries(b.effects || {})) eff[k] = (eff[k] || 1) * (Number(v) || 1);
+  return eff;
+}
 function brushSwap(ctx, id) {
   const x = ctx.info.get(id);
   if (!x) return null;
@@ -3718,11 +3784,7 @@ function brushSwap(ctx, id) {
   const hasAuto = (ctx.mv.firstClearPerkIds || []).includes('advanced-brush-settings');
   const pays = (x.rewards || []).filter((r) => r.amount > 0 && effectWorksIn(ctx.universe, `reward:${r.currency}`)).map((r) => r.currency);
   if (!pays.length) return null;
-  const effOf = (p) => {
-    const eff = {};
-    for (const b of ((p && p.brushIds) || []).map((bid) => usable.find((u) => u.id === bid)).filter(Boolean)) for (const [k, v] of Object.entries(b.effects || {})) eff[k] = (eff[k] || 1) * (Number(v) || 1);
-    return eff;
-  };
+  const effOf = (p) => presetEffects(p, usable);
   // Measured against what Auto On loads (the first preset in the row whose currency it pays, else
   // the chosen one), even while Auto is off, so the plan can say when to turn it back on.
   const autoIdx = hasAuto ? presets.findIndex((p) => p && p.brushIds != null && (p.battleCurrencies || []).some((c) => pays.includes(c))) : -1;
