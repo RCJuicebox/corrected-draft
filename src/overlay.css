@@ -153,6 +153,8 @@ button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); 
   font-size: 12.5px; font-weight: 600; cursor: pointer;
 }
 .subtab:hover { color: var(--text); }
+.subtab { position: relative; }
+.subtab .badge-dot { position: absolute; top: 4px; right: 6px; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
 .subtab.active { background: var(--surface-3); color: var(--text); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35); }
 
 .savebar {
@@ -337,11 +339,60 @@ button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); 
 .note + .note { margin-top: -2px; }
 .note b { color: var(--text); font-weight: 600; }
 
-/* Details off: headlines only; click a line to read its explanation. */
+/* Details off (and brief lists such as Now's): headlines only; click a line to read its explanation. */
+.brief .item.has-sub { cursor: pointer; }
+.brief .item.has-sub:not(.open) .item-sub { display: none; }
+.brief .item.has-sub:not(.open) .item-title::after { content: " …"; color: var(--text-3); }
 .compact .item.has-sub { cursor: pointer; }
 .compact .item.has-sub:not(.open) .item-sub { display: none; }
 .compact .item.has-sub:not(.open) .item-title::after { content: " …"; color: var(--text-3); }
 .compact .note { display: none; }
+
+/* ---------- Page heads and links between pages ---------- */
+
+/* One line under the tabs saying what the page is for: Requirements, Strategy or Execution. */
+.page-intro { margin: 0 2px 10px; color: var(--text-3); font-size: 12px; line-height: 1.45; }
+.page-intro b { color: var(--text-2); font-weight: 700; }
+.compact .page-intro { display: none; }
+.page-sub { margin: 14px 2px 8px; color: var(--text-3); font-size: 11px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; }
+
+/* "Plan › Run ›": where a line lives, or what it points to. */
+.item-link {
+  display: inline-flex; align-items: center; margin-top: 5px; padding: 0 8px; height: 20px;
+  border: 0; border-radius: 999px; background: var(--surface-3); color: var(--text-2);
+  font-size: 11px; font-weight: 700; cursor: pointer; white-space: nowrap;
+}
+.item-link:hover { background: var(--accent-bg); color: var(--accent-strong); }
+.item-link + .item-link { margin-left: 4px; }
+.compact .item.has-sub:not(.open) .item-link { display: inline-flex; }
+
+/* A universe rule: needs attention, but it is a fact of the universe, not a problem. */
+.k-rule .kind { background: var(--warn-bg); color: var(--warn); }
+.k-rule .item-title { font-weight: 500; }
+
+/* Where a link landed. */
+@keyframes flash { from { background: var(--accent-bg); box-shadow: 0 0 0 2px rgba(167, 139, 250, 0.55); } to { background: transparent; box-shadow: 0 0 0 2px transparent; } }
+.flash { animation: flash 1.6s ease-out; border-radius: var(--r); }
+
+/* ---------- Now ---------- */
+
+.now-card { margin-bottom: 10px; padding: 12px 12px 8px; border-radius: var(--r-lg); background: var(--surface); border: 1px solid var(--line); }
+.now-label { color: var(--text-3); font-size: 11px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; }
+.now-uni { font-size: 18px; font-weight: 800; line-height: 1.25; overflow-wrap: anywhere; }
+.now-rules {
+  display: flex; align-items: center; gap: 8px; width: 100%; margin: 8px 0 2px; padding: 7px 9px;
+  border: 1px solid rgba(251, 191, 36, 0.3); border-radius: var(--r); background: var(--warn-bg); color: var(--text);
+  font-size: 12.5px; font-weight: 600; text-align: left; cursor: pointer;
+}
+.now-rules .ico { width: 14px; height: 14px; color: var(--warn); flex: none; }
+.now-rules .chev { color: var(--text-3); }
+.now-rules-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.now-rules.none { border-color: var(--line); background: transparent; color: var(--text-2); }
+.now-rules.none .ico:first-child { color: var(--good); }
+.now-rules:hover { filter: brightness(1.15); }
+.now-check { padding: 4px 0 0; }
+.now-card-foot { display: flex; flex-wrap: wrap; gap: 4px; padding: 2px 0 2px; }
+.now-card-foot .item-link { margin-top: 2px; }
 
 /* ---------- Redraw ---------- */
 
@@ -494,6 +545,7 @@ button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); 
   background: var(--surface-2); border: 1px solid var(--line-strong);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
   user-select: none;
+  max-height: calc(100vh - 52px); overflow-y: auto;
 }
 .pop-row { display: flex; align-items: center; gap: 12px; padding: 9px 14px; }
 .pop-text { flex: 1; min-width: 0; }
@@ -509,6 +561,9 @@ button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); 
 .pop-status.ready { background: var(--good-bg); color: var(--good); }
 .pop-status.error { color: var(--warn); }
 .pop-sep { height: 1px; margin: 4px 0; background: var(--line); }
+.pop-head { padding: 6px 14px 0; color: var(--text-3); font-size: 11px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; }
+.pop-intro { padding: 0 14px 2px; }
+#module-list .pop-row { padding-top: 6px; padding-bottom: 6px; }
 
 .switch {
   position: relative; flex: none;

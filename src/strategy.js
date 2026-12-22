@@ -269,29 +269,38 @@ function analyze(state, data, now = Date.now(), history = [], events = {}) {
       const items = fn(ctx).filter(Boolean);
       if (items.length) sections.push({ title, items, ...opts });
     } catch (err) {
-      sections.push({ title, items: [{ kind: 'warn', text: `Could not work this out: ${err.message}` }] });
+      sections.push({ title, items: [{ kind: 'warn', text: `Could not work this out: ${err.message}` }], ...opts });
     }
   };
   // A game update can rename what the extractor looks for; say so instead of giving thin advice.
   const missing = [['skills', 'skills'], ['universes', 'universes'], ['shopUpgrades', 'Shop upgrades']]
     .filter(([k]) => !(data[k] || []).length).map(([, label]) => label);
   if (missing.length) {
-    sections.push({ title: 'Game data incomplete', items: [{ kind: 'warn', text: `The helper could not read the game's ${missing.join(', ')}.`,
+    sections.push({ title: 'Game data incomplete', tab: 'now', items: [{ kind: 'warn', text: `The helper could not read the game's ${missing.join(', ')}.`,
       sub: 'A game update probably changed its layout. Advice that needs them is skipped. Re-run "npm run extract", and if that still reports 0, the extractor needs updating.' }] });
   }
-  run('Do now', doNow);
-  run('Concept Milestones', milestones);
-  run('Redraw', redraw);
-  run('Fight plan', fightPlan);
-  run('Prediction check', predictionCheck);
-  run('Skills to buy (Quintessence)', skills);
-  run('Shop auto-buy', shop);
-  run('Multiverse', multiverse);
-  // The Beat tab.
-  run('Goal', universePlan, { tab: 'beat' });
-  run('Every run', beatEveryRun, { tab: 'beat' });
-  run('Grow between runs', beatGrow, { tab: 'beat' });
-  run('Not beatable yet', beatLater, { tab: 'beat', collapsed: true });
+  // Pages (the overlay's tabs): now · goal (Requirements) · run, fights, grow, redraw (Plan, the
+  // Strategy) · universe, feats (Progress, the Execution) · brush, presets (Brushes). The order here
+  // is the order on each page.
+  run('Do now', doNow, { tab: 'now' });
+  // Goal: what beating this universe takes.
+  run('This universe', universeHere, { tab: 'goal' });
+  run('Clear this universe', universePlan, { tab: 'goal' });
+  run('Clear checklist', clearChecklist, { tab: 'universe' });
+  // Plan › Run.
+  run('Every run', beatEveryRun, { tab: 'run' });
+  run('Concept Milestones', milestones, { tab: 'run' });
+  // Plan › Fights.
+  run('Fight plan', fightPlan, { tab: 'fights' });
+  run('Prediction check', predictionCheck, { tab: 'fights' });
+  // Plan › Grow.
+  run('Grow between runs', beatGrow, { tab: 'grow' });
+  run('Skills to buy (Quintessence)', skills, { tab: 'grow' });
+  run('Shop auto-buy', shop, { tab: 'grow' });
+  // Plan › Redraw (above this Redraw's sketches).
+  run('When to Redraw', redraw, { tab: 'redraw' });
+  // Progress › Universe.
+  run('Multiverse', multiverseNext, { tab: 'universe' });
   // The Brush tab.
   run(ctx.reset && ctx.reset.mode === 'softcap' ? `QE plan to softcap ${Math.max(1, Math.round(Number(ctx.reset.softcap) || 20))}` : 'QE plan to your reset', qePlan, { tab: 'brush' });
   run('Pending brush', nextBrush, { tab: 'brush' });
@@ -301,14 +310,16 @@ function analyze(state, data, now = Date.now(), history = [], events = {}) {
   run('QE and Concept presets', (c) => presetItems(c, ALL_CURRENCIES.length, PRESET_KEYS.length), { tab: 'presets' });
   run('Brushes you can recycle', recycleItems, { tab: 'presets' });
   run('Brush to wear', (c) => [brushAdvice(c) || { kind: 'ok', text: 'Your equipped brush is right for now.' }], { tab: 'brush' });
-  // The Uni Skills tab.
-  run('Records to beat here', recordsHere, { tab: 'uni' });
-  run('Your universe records', universeRecords, { tab: 'uni' });
-  run('Skills this universe keeps', uniSkills, { tab: 'uni', complete: ctx.universe ? skillsComplete(ctx, ctx.universe.preservedSkills || []) : false });
+  // Goal, continued: what to finish before leaving, the records, and what you can't beat yet.
+  run('Skills this universe keeps', uniSkills, { tab: 'goal', complete: ctx.universe ? skillsComplete(ctx, ctx.universe.preservedSkills || []) : false });
+  run('Records to beat here', recordsHere, { tab: 'goal' });
+  run('Not beatable yet', beatLater, { tab: 'goal', collapsed: true });
+  // Progress › Universe, continued: universes cleared before.
+  run('Your universe records', universeRecords, { tab: 'universe' });
   // Cleared universes still to finish first, open; complete ones (every skill at max rank) last, collapsed.
   const cleared = clearedUniverses(ctx).map((u) => ({ u, complete: skillsComplete(ctx, u.preservedSkills) }));
   for (const { u, complete } of [...cleared.filter((x) => !x.complete), ...cleared.filter((x) => x.complete)]) {
-    run(`Skills kept from ${universeLabel(u)}`, (c) => clearedUniverseSkills(c, u), { tab: 'uni', collapsed: complete, complete });
+    run(`Skills kept from ${universeLabel(u)}`, (c) => clearedUniverseSkills(c, u), { tab: 'universe', collapsed: complete, complete });
   }
   // The Feats tab.
   run('Feats you can do now', feats.featsNow, { tab: 'feats' });
@@ -316,10 +327,10 @@ function analyze(state, data, now = Date.now(), history = [], events = {}) {
   run('Gallery feats', feats.featsGallery, { tab: 'feats' });
   run('Medal enhancing', feats.featsEnhance, { tab: 'feats' });
   run('Other feats', feats.featsOther, { tab: 'feats', collapsed: true });
-  run('Principles', principles, { collapsed: true });
+  run('Principles', principles, { tab: 'grow', collapsed: true });
   let matrix = null;
   try { matrix = brushMatrix(ctx); } catch { /* the Brushes tab stays empty */ }
-  return { sections, matrix, universe: ctx.universe ? ctx.universe.typeCode : null };
+  return { sections, matrix, universe: ctx.universe ? ctx.universe.typeCode : null, universeLabel: ctx.universe ? universeLabel(ctx.universe) : null };
 }
 
 // Minutes for pending QE to double, from the oldest reading in this Redraw at least 3 minutes old.
@@ -754,10 +765,10 @@ function doNow(ctx) {
   // A weak board shows in the first minutes, before any time has gone into the run.
   if (ctx.runMinutes < 20) {
     try { beatEveryRun(ctx); } catch { /* shown in Every run */ }
-    if (ctx.weakStart) items.push({ kind: 'do', text: 'Weak board: set the guarantees and Redraw now.', sub: `A run with the guarantees in Beat, Every run reaches ${ctx.weakStart}. This one is only just started, so little is lost.` });
+    if (ctx.weakStart) items.push({ kind: 'do', text: 'Weak board: set the guarantees and Redraw now.', sub: `A run with the guarantees in Plan › Run, Every run reaches ${ctx.weakStart}. This one is only just started, so little is lost.` });
   }
   const wrongBrush = wrongBrushItem(ctx);
-  if (wrongBrush) items.push(wrongBrush);
+  if (wrongBrush) items.push({ ...wrongBrush, module: 'brushes' }); // hidden with the Brushes module off
   const targetItem = milestoneTargetItem(ctx);
   if (targetItem) items.push(targetItem);
   const slowItem = slowdownItem(ctx, redrawAdvice(ctx).now);
@@ -771,9 +782,9 @@ function doNow(ctx) {
     items.push({ kind: 'do', text: `Unlock code ${c.text} (${c.reward})`, sub: `It needs ${c.action}. Then redeem it in the Secret Codes window.` });
   }
   const brush = brushAdvice(ctx);
-  if (brush) items.push(brush);
+  if (brush) items.push({ ...brush, module: 'brushes' });
   const covered = coveredBrushItem(ctx);
-  if (covered) items.push(covered);
+  if (covered) items.push({ ...covered, module: 'brushes' });
   if (state.rewardBoosterUnlocked) {
     const allowed = 1 + (Number(fund.rewardBoosterUses) || 0);
     const used = (state.boostedSketchIds || []).length;
@@ -933,7 +944,7 @@ function redrawAdvice(ctx) {
       sub: `Redraw once that falls below 1×. ${capText}` };
   }
   return { tier, now: false, headline: tier ? `Softcap tier ${tier}.` : 'Not at the softcap yet.',
-    sub: `${capText} Give the helper a few minutes of readings in this Redraw to judge the timing.` };
+    sub: `${tier ? `${capText} ` : ''}Give the helper a few minutes of readings in this Redraw to judge the timing.` };
 }
 
 function redraw(ctx) {
@@ -1416,29 +1427,81 @@ function shop(ctx) {
   return items;
 }
 
-const CONSTRAINT_TEXT = {
-  glossaryMultiplierDisabled: () => 'Glossary bonus is off',
-  vulnerableSketchHealthMultiplier: (v) => `vulnerable sketches ×${v} HP`,
-  vulnerableSketchAttackMultiplier: (v) => `vulnerable sketches ×${v} ATK`,
-  quintessenceRedrawMinutesDivisor: () => 'Redraw QE ÷ minutes in the Redraw',
-  maxRedraws: (v) => `at most ${v} Redraws`,
-  currencyRewardMultiplier: (v) => `currency rewards ×${v}`,
-  statUpgradesDisabled: () => 'no Shop stat upgrades',
-  disabledRarities: (v) => `no ${v.join('/')} sketches`,
-  rarityOddsMultiplier: (v) => `rarity odds ×${v}`,
-  softcapTierPenaltyMultiplier: (v) => `softcap: each tier ÷${2 * v} (÷2 at Home)`,
-  currencyRewardDisabled: (v) => `no ${v.join('/')} rewards`,
-  allRewardMultiplier: (v) => `all rewards ×${v}`,
-  enemyOffenseStatMultiplier: (v) => `enemy offense stats ×${v}`,
-  enemyDefenseStatMultiplier: (v) => `enemy defense stats ×${v}`,
-  enemyChanceStatMultiplier: (v) => `enemy chance stats ×${v}`,
-  enemyDebuffStatMultiplier: (v) => `enemy debuffs ×${v}`,
-  enemyBuffStatMultiplier: (v) => `enemy buffs ×${v}`,
-  enemyUtilityStatMultiplier: (v) => `enemy utility stats ×${v}`,
-  conceptCurrencyOnly: (v) => `only ${v.join('/')} Concepts`,
-  currencyRewardOnly: (v) => `only ${v.join('/')} rewards`,
-  preserveCoffeeMilestonesOnRedraw: () => 'Coffee milestones kept on Redraw',
+// Each universe rule as the game's own Multiverse screen words it (its English locale), so the
+// helper and the game agree. A rule added by a game update is still listed, from its name, so a
+// universe is never shown as having "no special rules" when it has one the helper doesn't know.
+const xN = (v) => `×${Number(Number(v).toPrecision(3))}`;
+const listOf = (v) => (Array.isArray(v) ? v.map((x) => pretty(x).replace(/^\w/, (c) => c.toUpperCase())).join('/') : String(v));
+const RULE_TEXT = {
+  brushPresetLimit: (v) => `Only the first ${v} Brush preset slots can be used.`,
+  brushChangesDisabled: () => 'No modifications to Brushes or Brush presets, including Advanced Settings.',
+  cardBonusPower: (v) => `Bonuses from Cards ^${v}.`,
+  preserveCoffeeMilestonesOnRedraw: () => 'Coffee concept milestones persist across Redraws.',
+  glossaryMultiplierDisabled: () => 'Glossary Mult is disabled.',
+  enemyBuffStatMultiplier: (v) => `Sketches Buffs ${xN(v)}.`,
+  enemyDebuffStatMultiplier: (v) => `Sketches Debuffs ${xN(v)}.`,
+  enemyUtilityStatMultiplier: (v) => `Sketches Utilities ${xN(v)}.`,
+  enemyOffenseStatMultiplier: (v) => `Sketches Offense ${xN(v)}.`,
+  enemyDefenseStatMultiplier: (v) => `Sketches Defense ${xN(v)}.`,
+  enemyChanceStatMultiplier: (v) => `Sketches Chance ${xN(v)}.`,
+  scrapRarityChance: (v) => `Scrap rarity chance is fixed at ${v}%.`,
+  rarityOddsMultiplier: (v) => `All rarity odds ${xN(v)}.`,
+  maxRedraws: (v) => `Limited to ${v} Redraws.`,
+  softcapTierPenaltyMultiplier: (v) => `Every Softcap Tier penalty is ${xN(v)} stronger.`,
+  allRewardMultiplier: (v) => `All stat and currency rewards ${xN(v)}.`,
+  currencyRewardMultiplier: (v) => `Currency rewards ${xN(v)}.`,
+  currencyRewardOnly: (v) => `Only ${listOf(v)} currency rewards can be earned.`,
+  currencyRewardDisabled: (v) => `${listOf(v)} currency rewards are disabled.`,
+  statRewardMultiplier: (v) => `Stat rewards ${xN(v)}.`,
+  conceptCurrencyOnly: (v) => `Only ${listOf(v)} Concept is available.`,
+  quintessenceGlossaryPower: (v) => `QE production × Glossary Mult ^ ${v}.`,
+  statUpgradesDisabled: () => 'Cannot purchase Stat Upgrades.',
+  disabledRarities: (v) => `No ${listOf(v)} Sketches.`,
+  featMedalBaseMultiplier: (v) => `Feat Medal Base ${xN(v)}.`,
+  guaranteedSketchSlotDivisor: (v) => `1/${v} Guaranteed Sketch slots (rounded up).`,
+  guaranteedSketchSlotMultiplier: (v) => `Guaranteed Sketch skill slots ${xN(v)}.`,
+  removeZeroVictorySketchOnFirstVictory: () => "Each sketch's first victory removes a zero-victory sketch of the same or lower rarity from the redraw.",
+  resetVulnerableStatBaseOnVictory: () => 'Defeating a sketch with a vulnerability resets your corresponding stat to its default.',
+  glossaryMultiplierPerRedraw: (v) => `Each Redraw multiplies Glossary Mult by ${v}.`,
+  resetImmuneStatBasesOnVictory: () => 'Defeating a sketch with immunities resets your corresponding stats to their defaults.',
+  creativePivotHigherRarityChance: (v) => (Number(v) >= 1 ? 'Creative Pivot swaps to the next rarity.' : `Creative Pivot has a ${Math.round(Number(v) * 100)}% chance to swap into the next rarity.`),
+  potentialQuintessenceCapSeconds: (v) => `Potential Quintessence stops increasing after ${Math.round(Number(v) / 60)} minutes in each Redraw (online + offline).`,
+  sketchLossRewardPenalty: () => "Defeat subtracts the absolute value of that Sketch's rewards; fleeing subtracts half. Currencies cannot go negative; stats cannot fall below base.",
+  randomPendingQuintessencePayout: () => 'Each Redraw grants a random 1-100% of Pending Quintessence.',
+  quintessenceRedrawMinutesDivisor: () => 'Pending Quintessence is divided by minutes spent in the current Redraw (online + offline).',
+  maxPurchasedTools: (v) => `Unlock at most ${v} Tools per Redraw. Unlabeled Thing does not count.`,
+  disableFreeTools: () => 'Skills do not provide Free Tools.',
+  retireMaxedSketches: () => 'Gallery Retirement: a Sketch retires from future Redraws after reaching maximum victories, until reincarnation.',
+  spendAllCurrencies: () => 'Each purchase subtracts the cost from every currency.',
+  repeatVictoryRewardMultiplier: (v) => `A Sketch's first victory batch grants normal rewards; later victories grant ${Number((Number(v) * 100).toPrecision(3))}% stat and currency rewards.`,
 };
+// What a rule means for the helper's own advice, where the helper does something about it.
+const RULE_HELP = {
+  removeZeroVictorySketchOnFirstVictory: { sub: 'The Kill plan orders your first wins so the removals land on junk.', link: { page: 'run', section: 'Kill plan', label: 'Kill plan' } },
+  brushPresetLimit: { sub: 'The preset advice only uses those slots.', link: { page: 'presets', label: 'Presets' } },
+};
+// [{ key, text, sub, link }] for a universe: its rules, then its enemy stat multipliers.
+function universeRules(u) {
+  const c = { ...(u.constraints || {}) };
+  const out = [];
+  const add = (key, text) => out.push({ key, text, ...(RULE_HELP[key] || {}) });
+  // Read together, as the game shows them.
+  if (c.vulnerableSketchHealthMultiplier !== undefined || c.vulnerableSketchAttackMultiplier !== undefined) {
+    add('vulnerableSketches', `Sketches with vulnerabilities have ${xN(c.vulnerableSketchHealthMultiplier ?? 1)} HP, ${xN(c.vulnerableSketchAttackMultiplier ?? 1)} ATK, and ${xN(c.vulnerabilityEffectMultiplier ?? 1)} vulnerability magnitude.`);
+    delete c.vulnerableSketchHealthMultiplier; delete c.vulnerableSketchAttackMultiplier; delete c.vulnerabilityEffectMultiplier;
+  }
+  if (c.startWithCreativePivot) {
+    add('startWithCreativePivot', c.creativePivotBonusUses ? `Start each Redraw with Creative Pivot and +${c.creativePivotBonusUses} uses.` : 'Start each Redraw with Creative Pivot.');
+    delete c.startWithCreativePivot; delete c.creativePivotBonusUses;
+  }
+  for (const [k, v] of Object.entries(c)) {
+    if (v === false || v === null || v === undefined) continue;
+    add(k, RULE_TEXT[k] ? RULE_TEXT[k](v) : `${camelWords(k)}${v === true ? '' : `: ${listOf(v)}`}.`);
+  }
+  if (Number(u.enemyHealthMultiplier) && Number(u.enemyHealthMultiplier) !== 1) add('enemyHealthMultiplier', `Sketches HP ${xN(u.enemyHealthMultiplier)}.`);
+  if (Number(u.enemyAttackMultiplier) && Number(u.enemyAttackMultiplier) !== 1) add('enemyAttackMultiplier', `Sketches ATK ${xN(u.enemyAttackMultiplier)}.`);
+  return out;
+}
 
 const NEXT_UNIVERSES = ['mv-easy-2', 'mv-easy-5', 'mv-medium-1', 'mv-medium-2', 'mv-medium-3', 'mv-medium-4', 'mv-hard-1', 'mv-hard-2', 'mv-hard-3'];
 
@@ -1699,7 +1762,7 @@ function qePlan(ctx) {
     if (g.unreachable) {
       const reach = g.plan ? softcapTier(g.plan.planEndLog, ctx.softcapBaseLog) : nowTier;
       items.push({ kind: 'note', text: `Softcap ${goalTier} is out of reach for now: not within two weeks.`,
-        sub: `${tierNow} (pending ${fmtLog(ctx.pendingLog)}); softcap ${goalTier} starts at ${fmtLog(g.targetLog)}. With your current Concept Milestones the best brush plan gets ${reach ? `to about softcap ${reach}` : 'nowhere near the softcap'} in two weeks. More Milestones (Plan tab) raise that a lot; or lower the goal above for a path now.` });
+        sub: `${tierNow} (pending ${fmtLog(ctx.pendingLog)}); softcap ${goalTier} starts at ${fmtLog(g.targetLog)}. With your current Concept Milestones the best brush plan gets ${reach ? `to about softcap ${reach}` : 'nowhere near the softcap'} in two weeks. More Milestones (Plan › Run) raise that a lot; or lower the goal above for a path now.` });
       return items;
     }
     plan = g.plan;
@@ -1729,7 +1792,7 @@ function qePlan(ctx) {
     const i = presets.findIndex((p) => same(p.brushIds || []));
     if (i >= 0) return { text: `Preset ${i + 1}${presets[i].name ? ` “${presets[i].name}”` : ''}${hotkey(i + 1)}`, how: brushes };
     const p = suggested.find((q) => q.picks.length && same(q.picks.map((x) => x.b.id)));
-    if (p) return { text: `Preset ${p.slot} “${p.name}”${hotkey(p.slot)}`, how: `${brushes}; not saved in the game yet: set it up as on the Presets tab` };
+    if (p) return { text: `Preset ${p.slot} “${p.name}”${hotkey(p.slot)}`, how: `${brushes}; not saved in the game yet: set it up as on Brushes › Presets` };
     return { text: brushes, how: 'no preset holds this; equip by hand' };
   };
   // Named by what the brushes do ("Coffee Concept", "Wax Concept + Ink Concept", "QE"); the
@@ -2052,7 +2115,7 @@ function recycleItems(ctx) {
     return items;
   }
   items.push({ kind: 'note', text: `${rows.length} brush${rows.length > 1 ? 'es' : ''} no preset needs${safeN ? `, ${safeN} safe to recycle` : ''}`,
-    sub: `The Brush Recycler keeps 0.01% of a brush’s base effects as a permanent bonus (not its + effects). Brushes in a preset above or in the QE plan on the Brush tab are kept.${queued ? ` ${queued} more already marked to recycle.` : ''}` });
+    sub: `The Brush Recycler keeps 0.01% of a brush’s base effects as a permanent bonus (not its + effects). Brushes in a preset above or in the QE plan (Brushes › Advice) are kept.${queued ? ` ${queued} more already marked to recycle.` : ''}` });
   for (const r of rows) items.push(r.item);
   return items;
 }
@@ -2328,25 +2391,55 @@ function clearedUniverseSkills(ctx, u) {
   ...rows.map((r) => keptSkillItem(ctx, r))];
 }
 
-function multiverse(ctx) {
+// What clearing this universe takes, and how much of it is done: the Requirements as a checklist
+// (Now and Progress). Built from the same readings as the Goal tab.
+function clearChecklist(ctx) {
+  const { mv, universe: u, state } = ctx;
+  if (!u || !mv.isUnlocked) return [];
+  const items = [];
+  if ((mv.completedUniverseIds || []).includes(u.id)) items.push({ kind: 'have', text: 'Cleared before', sub: 'Its first-clear rewards are already yours; a clear now counts for records and kept skill levels.' });
+  if (u.artistTool) {
+    if (mv.currentUniverseArtistUnlocked || mv.currentUniverseArtistDefeated) items.push({ kind: 'have', text: 'Artist unlocked' });
+    else {
+      const have = lg((state.currencies || {})[u.artistTool.currency]);
+      const cost = (artistTool(ctx) || {}).costLog ?? u.artistTool.costLog10;
+      items.push({ kind: 'meter', text: `Unlock the Artist: Unlabeled Thing, ${fmtLog(cost)} ${u.artistTool.currency}`, sub: `You have ${fmtLog(have)} ${u.artistTool.currency} (bar on a log scale).`, bar: Math.max(0, Math.min(1, have / cost)) });
+    }
+  }
+  if (mv.currentUniverseArtistDefeated) items.push({ kind: 'have', text: 'Artist beaten', sub: 'Reincarnate when you are ready; level the kept skills below first.' });
+  else if (mv.currentUniverseArtistUnlocked) {
+    const a = artistOdds(ctx);
+    const odds = a ? oddsText(a.now.winRate) : null;
+    items.push({ kind: a && a.ready ? 'do' : 'partial', text: a ? `Beat the Artist: ${odds} a try now${a.ready ? ', fight it' : ''}` : 'Beat the Artist',
+      sub: a && !a.ready && a.at ? `Worth fighting from ATK ${fmt(a.at.atk)} and HP ${fmt(a.at.hp)} (you have ${fmt(ctx.P.attack)} and ${fmt(ctx.P.maxHp)}).` : '' });
+  } else items.push({ kind: 'missing', text: 'Beat the Artist', sub: 'Unlock it first.' });
+  const ids = u.preservedSkills || [];
+  if (ids.length) {
+    const rows = keptSkillRows(ctx, ids);
+    const maxed = rows.filter((r) => r.level > 0 && !(r.s.maxLevel > 1 && r.level < r.s.maxLevel));
+    const unbought = rows.filter((r) => !(r.level > 0)).map((r) => r.s.name);
+    const low = rows.filter((r) => r.level > 0 && r.s.maxLevel > 1 && r.level < r.s.maxLevel).map((r) => `${r.s.name} ${r.level}/${r.s.maxLevel}`);
+    items.push({ kind: maxed.length === rows.length ? 'have' : 'partial', text: `Kept skills: ${maxed.length} of ${rows.length} maxed`,
+      sub: maxed.length === rows.length ? 'All at max rank, so reincarnating keeps them in full.' : `${[unbought.length ? `not bought: ${unbought.join(', ')}` : '', low.length ? `not maxed: ${low.join(', ')}` : ''].filter(Boolean).join('; ')}. Reincarnating keeps each at the level you have then.`,
+      bar: maxed.length / rows.length });
+  }
+  return items;
+}
+
+// The Goal tab's "This universe": its rules (the requirements a plan has to work within), the
+// Artist tool, what the first clear gives, player tips and the QE exponent.
+function universeHere(ctx) {
   const { mv, state, universe } = ctx;
   if (!mv.isUnlocked) return [{ kind: 'note', text: 'Multiverse not unlocked yet: defeat the Artist first.' }];
   const items = [];
   const completed = new Set(mv.completedUniverseIds || []);
-  const unlocked = new Set(mv.unlockedUniverseIds || []);
   if (universe) {
     const c = universe.constraints || {};
-    const rules = Object.entries(c).map(([k, v]) => (CONSTRAINT_TEXT[k] ? CONSTRAINT_TEXT[k](v) : null)).filter(Boolean);
-    items.push({ kind: 'note', text: `In ${universeLabel(universe)}`, sub: rules.length ? rules.join(' · ') : 'No special rules.' });
-    if (universe.artistTool && !mv.currentUniverseArtistDefeated) {
-      const have = lg((state.currencies || {})[universe.artistTool.currency]);
-      const cost = (artistTool(ctx) || {}).costLog ?? universe.artistTool.costLog10;
-      const art = mv.currentUniverseArtistUnlocked ? artistOdds(ctx) : null;
-      items.push({ kind: art ? (art.ready ? 'do' : 'note') : 'meter',
-        text: mv.currentUniverseArtistUnlocked ? (art && !art.ready && art.at ? `The Artist is unlocked: fight it from ATK ${fmt(art.at.atk)} and HP ${fmt(art.at.hp)}.` : 'The Artist is unlocked: go beat it.') : `Artist tool (Unlabeled Thing): ${fmtLog(cost)} ${universe.artistTool.currency}`,
-        sub: mv.currentUniverseArtistUnlocked ? '' : `You have ${fmtLog(have)} ${universe.artistTool.currency} (bar on a log scale).`,
-        bar: mv.currentUniverseArtistUnlocked ? undefined : Math.max(0, Math.min(1, have / cost)) });
-    }
+    const rules = universeRules(universe);
+    items.push({ kind: 'note', text: `${universeLabel(universe)}: ${rules.length ? `${rules.length} special rule${rules.length === 1 ? '' : 's'}` : 'no special rules'}`,
+      sub: rules.length ? 'In the game\'s own words. Every plan here works within them.' : 'The game\'s usual rules apply.' });
+    for (const r of rules) items.push({ kind: 'rule', text: r.text, sub: r.sub, link: r.link });
+    // The Artist (its tool, then the fight) is in "Clear this universe" and the Clear checklist.
     if (!completed.has(universe.id)) {
       const t = firstClearText(ctx, universe);
       if (t) items.push({ kind: 'tip', text: 'First clear here gives', sub: `${t}${universe.preservedSkills.length ? '. Kept skills keep the highest level you reach before reincarnating, so level them up before you leave.' : ''}` });
@@ -2358,6 +2451,17 @@ function multiverse(ctx) {
         sub: `Repeat rewards use floor(log10(lifetime + pending QE)); many grow with its square, some linearly. The next step, e${exp + 1}, needs ${fmtLog(exp + 1)} QE in total (now ${fmtLog(addLog(ctx.lifetimeLog, ctx.pendingLog))}). Pending QE counts${c.quintessenceRedrawMinutesDivisor ? ', without the minutes divisor' : ''}, so there is no need to Redraw before reincarnating.` });
     }
   }
+  return items;
+}
+
+// The Progress tab's "Multiverse": medals, which tier unlocks next, the next universes, codes for
+// later and the universes to hold off on.
+function multiverseNext(ctx) {
+  const { mv, state, universe } = ctx;
+  if (!mv.isUnlocked) return [];
+  const items = [];
+  const completed = new Set(mv.completedUniverseIds || []);
+  const unlocked = new Set(mv.unlockedUniverseIds || []);
   const medals = new Set(state.purchasedMedals || []);
   const unenhanced = (state.achievedMedals || []).filter((m) => !medals.has(m));
   const medalItem = medalAdvice(ctx, medals, unenhanced);
@@ -2390,7 +2494,7 @@ function multiverse(ctx) {
 function principles() {
   return [
     { kind: 'note', text: 'Concept Milestones come first. They are reached from currency earned in the current Redraw, and each one switches on more of the Concept chain.' },
-    { kind: 'note', text: 'Redraw when a run grows lifetime QE slower than its own average (the Redraw section tracks this). Softcap strength differs by universe: each tier is ÷2 at Home but ÷6 in some Parallax universes. Redrawing before the Concept chain is running wastes the run.' },
+    { kind: 'note', text: 'Redraw when a run grows lifetime QE slower than its own average (Plan › Redraw tracks this). Softcap strength differs by universe: each tier is ÷2 at Home but ÷6 in some Parallax universes. Redrawing before the Concept chain is running wastes the run.' },
     { kind: 'note', text: 'Reward exponents beat reward multipliers: a reward is (base × multiplier) raised to (1 + exponent).' },
     { kind: 'note', text: 'Repeat wins decay (1 / (1 + wins × decay)). Spread wins across many sketches and lower Decay Factor.' },
     { kind: 'note', text: "Spend Quintessence on exponents and decay as soon as you can afford them; don't hoard it." },
@@ -2875,7 +2979,7 @@ function universePlan(ctx) {
   if (targets.length) {
     const hard = targets.sort((x, y) => y.n.cost - x.n.cost)[0];
     items.push({ kind: 'focus', text: `Bottleneck: ${hard.at || multText(hard.n)} (for ${hard.what}).`,
-      sub: `Everything else follows from that. Grow ATK and HP: Shop upgrades during the run, sketches that give ATK or HP, new Glossary entries, and the Skills below. ${etaText(hard.n).replace(/^./, (c) => c.toUpperCase())}.` });
+      sub: `Everything else follows from that. Grow ATK and HP: Shop upgrades during the run, sketches that give ATK or HP, new Glossary entries, and the Skills in Plan › Grow. ${etaText(hard.n).replace(/^./, (c) => c.toUpperCase())}.` });
   }
   return items;
 }
@@ -3767,7 +3871,7 @@ function beatEveryRunItems(ctx) {
     const drop = cur.filter((id) => !want.has(id)).map((id) => sketchName(ctx, id));
     items.push({ kind: add.length ? 'do' : 'ok',
       text: add.length ? `Guaranteed ${label} (${slots}): add ${add.map((p) => p.name).join(', ')}` : `Guaranteed ${label} (${slots}): already right`,
-      sub: `${drop.length ? `Drop ${drop.join(', ')}. ` : ''}The ${slots}: ${[...picks.map((p) => (conceptWhy.has(p.id) ? `${p.name} (for QE: ${conceptWhy.get(p.id).join(', ')})` : rowText(p))), ...kept.map((id) => `${sketchName(ctx, id)} (keep: nothing better you can guarantee)`)].join('; ')}. ${conceptPicks[rar].length ? 'The QE picks count a full run of their wins, together. ' : ''}${conceptPicks[rar].some((p) => wrongIds.has(p.id)) ? `${conceptPicks[rar].filter((p) => wrongIds.has(p.id)).map((p) => p.name).join(' and ')} ${conceptPicks[rar].filter((p) => wrongIds.has(p.id)).length > 1 ? 'pay' : 'pays'} that only with your reward presets in the order the Presets tab shows (see Do now). ` : ''}${weightsNote(W, measuring)} Once set, these stay: a change is only suggested for another milestone${W ? ` or ${Math.round(SWAP_GAIN * 100)}+ points` : ''}. Only sketches beaten in this universe can be guaranteed; the picks apply from your next Redraw.` });
+      sub: `${drop.length ? `Drop ${drop.join(', ')}. ` : ''}The ${slots}: ${[...picks.map((p) => (conceptWhy.has(p.id) ? `${p.name} (for QE: ${conceptWhy.get(p.id).join(', ')})` : rowText(p))), ...kept.map((id) => `${sketchName(ctx, id)} (keep: nothing better you can guarantee)`)].join('; ')}. ${conceptPicks[rar].length ? 'The QE picks count a full run of their wins, together. ' : ''}${conceptPicks[rar].some((p) => wrongIds.has(p.id)) ? `${conceptPicks[rar].filter((p) => wrongIds.has(p.id)).map((p) => p.name).join(' and ')} ${conceptPicks[rar].filter((p) => wrongIds.has(p.id)).length > 1 ? 'pay' : 'pays'} that only with your reward presets in the order Brushes › Presets shows (see Do now). ` : ''}${weightsNote(W, measuring)} Once set, these stay: a change is only suggested for another milestone${W ? ` or ${Math.round(SWAP_GAIN * 100)}+ points` : ''}. Only sketches beaten in this universe can be guaranteed; the picks apply from your next Redraw.` });
   }
   const ceiling = runCeilingItem(ctx);
   if (ceiling) items.push(ceiling);

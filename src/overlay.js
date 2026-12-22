@@ -245,7 +245,7 @@ function showMatch(result) {
   const rec = records[result.index];
   if (result.index !== shownIndex) {
     // A quiz question is on screen: bring the answers forward.
-    if (activeTab !== 'critique') selectTab('critique');
+    if (activePage !== 'critique') selectTab('critique');
     shownIndex = result.index;
     shownQuestion = '?'; // force the answer banner to refresh for the new artwork
     $('idle').hidden = true;
@@ -288,6 +288,15 @@ function showMatch(result) {
   $('foot').textContent = `Match confidence ${(result.score * 100).toFixed(0)}%${version}`;
   setStatus('match', 'Matched');
 }
+
+// Critique off: let go of the game window capture entirely.
+function stopCapture() {
+  if (stream) for (const t of stream.getTracks()) t.stop();
+  stream = null;
+  video.srcObject = null;
+  if (matcher) matcher.reset();
+}
+function setStatusVisible() { $('status-pill').hidden = !modules.critique; }
 
 async function connect() {
   const id = await api.findGame();
@@ -363,6 +372,7 @@ function debugRecord(frame, result) {
 
 async function tick() {
   let delay = 250;
+  if (!modules.critique) { setTimeout(tick, 1000); return; }
   try {
     if (!stream) {
       matcher.reset();
@@ -407,48 +417,190 @@ async function tick() {
   setTimeout(tick, delay);
 }
 
+// ---------- Navigation ----------
+// Organised around what the player is doing, not how the helper is built:
+//   Now      the command centre: universe, checklist, next actions, warnings
+//   Goal     Requirements: what beating this universe takes
+//   Plan     Strategy: Run · Fights · Grow · Redraw
+//   Progress Execution: Universe (checklist, multiverse, records) · Feats
+//   Brushes  (module) Advice · Presets · Effects
+//   Critique (module) Pop Critique answers
+// A "page" is one panel (tab-<page>); a top tab shows one page, or one of its sub-tab pages.
+
+const NAV = [
+  { id: 'now', pages: [['now', 'Now']] },
+  { id: 'goal', pages: [['goal', 'Goal']] },
+  { id: 'plan', pages: [['run', 'Run'], ['fights', 'Fights'], ['grow', 'Grow'], ['redraw', 'Redraw']] },
+  { id: 'progress', pages: [['universe', 'Universe'], ['feats', 'Feats', 'feats']] },
+  { id: 'brushes', module: 'brushes', pages: [['brush', 'Advice'], ['presets', 'Presets'], ['matrix', 'Effects']] },
+  { id: 'critique', module: 'critique', pages: [['critique', 'Critique']] },
+];
+const PAGES = NAV.flatMap((n) => n.pages.map(([id]) => id));
+const topOf = (page) => NAV.find((n) => n.pages.some(([id]) => id === page));
+// Where a page sits, for links back to it ("Plan › Run").
+const PAGE_LABEL = Object.fromEntries(NAV.flatMap((n) => n.pages.map(([id, label]) => [id, n.pages.length > 1
+  ? `${({ plan: 'Plan', progress: 'Progress', brushes: 'Brushes' })[n.id]} › ${label}` : label])));
+const READS_SAVE = new Set(PAGES.filter((p) => p !== 'critique')); // filled from the save's strategy reading
+// Tabs from before the redesign, so the app reopens where you left it.
+const OLD_PAGES = { strategy: 'now', beat: 'run', uni: 'goal', skills: 'goal' };
+
+// ---------- Modules: optional features, each with its own switch in Settings ----------
+// Off hides its tab and alerts and stops its work (Critique stops capturing the screen); its own
+// settings stay saved. Now, Goal, Plan and Progress are core and have no switch.
+const MODULES = [
+  { id: 'critique', title: 'Pop Critique answers', sub: 'Watches the game window and answers the quiz. Off: no screen capture at all.' },
+  { id: 'brushes', title: 'Brushes', sub: 'Brush swap plan, presets and effects. Off also drops brush advice from Now.' },
+  { id: 'feats', title: 'Feats', sub: 'Feat medals to go for, and the alert when one is ready.' },
+  { id: 'timers', title: 'Cooldown timers', sub: 'Showdown and Meditation, along the bottom.' },
+  { id: 'codes', title: 'Secret code alerts', sub: 'Codes usable today, along the bottom.' },
+];
+const modules = { ...Object.fromEntries(MODULES.map((m) => [m.id, true])), ...prefs.get('modules', {}) };
+const pageOn = (page) => {
+  const top = topOf(page);
+  const sub = top && top.pages.find(([id]) => id === page);
+  return Boolean(top) && (!top.module || modules[top.module]) && (!sub || !sub[2] || modules[sub[2]]);
+};
+
+function renderModuleList() {
+  $('module-list').replaceChildren(...MODULES.map((m) => {
+    const row = el('div', 'pop-row');
+    const text = el('div', 'pop-text');
+    text.append(el('div', 'pop-title', m.title), el('div', 'pop-sub', m.sub));
+    const sw = el('button', 'switch');
+    sw.setAttribute('role', 'switch');
+    sw.setAttribute('aria-label', m.title);
+    sw.append(el('span'));
+    setSwitch(sw, modules[m.id]);
+    sw.addEventListener('click', () => {
+      modules[m.id] = !modules[m.id];
+      prefs.set('modules', modules);
+      setSwitch(sw, modules[m.id]);
+      applyModules();
+      toast(`${m.title} ${modules[m.id] ? 'on' : 'off'}`);
+    });
+    row.append(text, sw);
+    return row;
+  }));
+}
+
+function applyModules() {
+  for (const btn of document.querySelectorAll('.tab')) btn.hidden = !NAV.find((n) => n.id === btn.dataset.tab).pages.some(([id]) => pageOn(id));
+  if (!modules.critique) stopCapture();
+  setStatusVisible();
+  if (!pageOn(activePage)) selectTab('now');
+  else renderSubtabs();
+  // What other parts show depends on the modules: redraw them.
+  strategyShown = '';
+  codesShown = '';
+  featsShown = '';
+  if (lastStrategy) renderStrategy(lastStrategy);
+  renderTimers();
+}
+
 // ---------- Tabs ----------
-// Top tabs: critique, strategy (Plan), beat, redraw, brushes, uni (Skills), feats.
-// Brushes holds three sub-tabs: brush (Advice), matrix (Effects), presets.
 
-const PANELS = ['critique', 'strategy', 'beat', 'redraw', 'brush', 'matrix', 'presets', 'uni', 'feats'];
-const BRUSH_SUBS = new Set(['brush', 'matrix', 'presets']);
-const READS_SAVE = new Set(['strategy', 'beat', 'brush', 'matrix', 'presets', 'uni', 'feats']); // filled from the save's strategy reading
-let activeTab = 'critique';
-let brushSub = prefs.get('brushSub', 'brush');
-if (!BRUSH_SUBS.has(brushSub)) brushSub = 'brush';
+let activePage = 'now';
+const subFor = { ...prefs.get('subtabs', {}) }; // top tab -> last page opened in it
+if (!subFor.brushes && prefs.get('brushSub', null)) subFor.brushes = prefs.get('brushSub', null); // older setting
 
+// Name is a top tab ("plan") or a page ("run").
 function selectTab(name) {
-  if (name === 'brushes') name = brushSub;
-  if (!PANELS.includes(name)) name = 'critique';
-  activeTab = name;
-  if (BRUSH_SUBS.has(name)) { brushSub = name; prefs.set('brushSub', name); }
-  const top = BRUSH_SUBS.has(name) ? 'brushes' : name;
+  name = OLD_PAGES[name] || name;
+  const nav = NAV.find((n) => n.id === name);
+  let page = nav ? (subFor[nav.id] || nav.pages[0][0]) : name;
+  if (!PAGES.includes(page)) page = 'now';
+  if (!pageOn(page)) {
+    const top = topOf(page);
+    page = (top && top.pages.map(([id]) => id).find(pageOn)) || 'now';
+  }
+  activePage = page;
+  const top = topOf(page);
+  if (top.pages.length > 1) { subFor[top.id] = page; prefs.set('subtabs', subFor); }
   for (const btn of document.querySelectorAll('.tab')) {
-    const on = btn.dataset.tab === top;
+    const on = btn.dataset.tab === top.id;
     btn.classList.toggle('active', on);
     btn.setAttribute('aria-selected', String(on));
+    btn.tabIndex = on ? 0 : -1;
   }
-  for (const btn of document.querySelectorAll('.subtab')) btn.classList.toggle('active', btn.dataset.sub === name);
-  $('subtabs').hidden = top !== 'brushes';
-  for (const p of PANELS) $(`tab-${p}`).hidden = p !== name;
-  $('savebar').hidden = name === 'critique';
-  $('details-toggle').hidden = name === 'redraw' || name === 'matrix';
+  renderSubtabs();
+  for (const p of PAGES) $(`tab-${p}`).hidden = p !== page;
+  $('savebar').hidden = page === 'critique';
+  $('details-toggle').hidden = page === 'matrix';
   updateSavebar();
   updateCollapseBtn();
-  prefs.set('tab', name);
-  if (READS_SAVE.has(name)) { strategyShown = ''; pollStrategy(); }
-  if (name === 'redraw') { redrawShown = ''; setTabDot('redraw', false); pollRedraw(); }
+  prefs.set('tab', page);
+  setDot(page, false);
+  if (page === 'redraw') redrawShown = '';
+  // Every page is drawn from the same reading, so switching only asks for a fresh one; a page is
+  // redrawn only when the reading changed (a forced redraw would undo where a link just landed).
+  if (READS_SAVE.has(page)) pollStrategy();
+  if (page === 'redraw') pollRedraw();
+}
+
+function renderSubtabs() {
+  const top = topOf(activePage);
+  const pages = top.pages.filter(([id]) => pageOn(id));
+  const box = $('subtabs');
+  box.hidden = pages.length < 2;
+  box.setAttribute('aria-label', top.id);
+  box.replaceChildren(...(pages.length < 2 ? [] : pages.map(([id, label]) => {
+    const b = el('button', `subtab${id === activePage ? ' active' : ''}`, label);
+    b.dataset.sub = id;
+    b.setAttribute('role', 'tab');
+    b.setAttribute('aria-selected', String(id === activePage));
+    if (dots.has(id)) b.append(el('span', 'badge-dot'));
+    b.addEventListener('click', () => selectTab(id));
+    return b;
+  })));
 }
 
 for (const btn of document.querySelectorAll('.tab')) btn.addEventListener('click', () => selectTab(btn.dataset.tab));
-for (const btn of document.querySelectorAll('.subtab')) btn.addEventListener('click', () => selectTab(btn.dataset.sub));
+// Left and Right move between tabs, as in any tab list.
+document.querySelector('.tabs').addEventListener('keydown', (e) => {
+  if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+  const tabs = [...document.querySelectorAll('.tab')].filter((b) => !b.hidden);
+  const i = tabs.findIndex((b) => b.dataset.tab === topOf(activePage).id);
+  const next = tabs[(i + (e.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length];
+  selectTab(next.dataset.tab);
+  next.focus();
+  e.preventDefault();
+});
 
-function setTabDot(tab, on) {
-  const btn = document.querySelector(`.tab[data-tab="${tab}"]`);
-  const dot = btn.querySelector('.badge-dot');
-  if (on && !dot) btn.append(el('span', 'badge-dot'));
-  if (!on && dot) dot.remove();
+// A dot on a page that has something new (a Redraw with new sketches, a feat ready), shown on its
+// sub-tab and on its top tab, until the page is opened.
+const dots = new Set();
+function setDot(page, on) {
+  if (on && page !== activePage && pageOn(page)) dots.add(page); else dots.delete(page);
+  for (const btn of document.querySelectorAll('.tab')) {
+    const has = NAV.find((n) => n.id === btn.dataset.tab).pages.some(([id]) => dots.has(id));
+    const dot = btn.querySelector('.badge-dot');
+    if (has && !dot) btn.append(el('span', 'badge-dot'));
+    if (!has && dot) dot.remove();
+  }
+  renderSubtabs();
+}
+
+// Opens a page at one section (and line), for links between pages. The line stays marked for a
+// moment even if a new reading redraws the page meanwhile.
+let landing = null; // { section, index, until }
+function goTo(page, section, index) {
+  if (!pageOn(page)) { toast('That module is switched off in Settings'); return; }
+  selectTab(page);
+  const find = (tries) => {
+    const panel = $(`tab-${page}`);
+    const d = section ? panel.querySelector(`details.group[data-id="${CSS.escape(section)}"]`) : null;
+    if (section && !d) { if (tries > 0) setTimeout(() => find(tries - 1), 250); return; }
+    if (d) d.open = true;
+    const row = d && index !== undefined ? d.querySelector(`[data-idx="${index}"]`) : null;
+    const target = row || d;
+    if (!target) return;
+    landing = { section, index, until: Date.now() + 1800 };
+    target.scrollIntoView({ block: row ? 'center' : 'start' });
+    target.classList.remove('flash');
+    void target.offsetWidth;
+    target.classList.add('flash');
+  };
+  requestAnimationFrame(() => find(12));
 }
 
 // ---------- Save bar: how fresh the reading is, plus view controls ----------
@@ -477,7 +629,7 @@ applyDetails();
 $('details-toggle').addEventListener('click', () => { showDetails = !showDetails; applyDetails(); });
 
 // One button: closes every section while any is open, opens them all once none is.
-const panelGroups = () => [...$(`tab-${activeTab}`).querySelectorAll('details.group')];
+const panelGroups = () => [...$(`tab-${activePage}`).querySelectorAll('details.group')];
 function updateCollapseBtn() {
   const groups = panelGroups();
   const btn = $('collapse-all');
@@ -493,11 +645,11 @@ $('collapse-all').addEventListener('click', () => {
   updateCollapseBtn();
 });
 
-// Clicking a line with details hidden shows its explanation.
+// Clicking a line with details hidden (or in a brief list, as on Now) shows its explanation.
 document.addEventListener('click', (e) => {
-  if (showDetails || (window.getSelection && String(window.getSelection()))) return;
+  if (window.getSelection && String(window.getSelection())) return;
   const item = e.target.closest('.item.has-sub');
-  if (item) item.classList.toggle('open');
+  if (item && (!showDetails || item.closest('.brief'))) item.classList.toggle('open');
 });
 
 // ---------- Sections ----------
@@ -519,17 +671,30 @@ function group(id, title, { open = true, hero = false, pills = [], dot = null } 
 const KIND_ICONS = {
   do: 'arrow', focus: 'target', farm: 'repeat', have: 'check', partial: 'half', ok: 'check',
   risky: 'alert', missing: 'cross', warn: 'alert', tip: 'bulb', skip: 'dash', locked: 'lock', meter: 'meter', step: 'clock',
+  rule: 'alert',
 };
 
-// One line of advice: an icon for its kind, a headline, the explanation and an optional progress bar.
-function itemRow(item) {
+// A small link to where a line lives or what it refers to ("Plan › Run ›").
+function linkChip(link) {
+  const b = el('button', 'item-link', `${link.label || PAGE_LABEL[link.page]} ›`);
+  b.type = 'button';
+  b.title = `Open ${PAGE_LABEL[link.page]}`;
+  b.addEventListener('click', (e) => { e.stopPropagation(); goTo(link.page, link.section, link.index); });
+  return b;
+}
+
+// One line of advice: an icon for its kind, a headline, the explanation, an optional progress bar
+// and an optional link (`item.link`, or `link` for where it came from).
+function itemRow(item, idx, link = item.link) {
   const text = String(item.text || '').replace(/^[✓✗]\s*/, '');
   if (item.kind === 'note') {
     const p = el('p', 'note');
+    if (idx !== undefined) p.dataset.idx = idx;
     if (item.sub) { p.append(el('b', '', text), document.createElement('br'), item.sub); } else p.textContent = text;
     return p;
   }
   const row = el('div', `item k-${item.kind || 'ok'}${item.sub ? ' has-sub' : ''}`);
+  if (idx !== undefined) row.dataset.idx = idx;
   const kind = el('span', 'kind');
   kind.append(icon(KIND_ICONS[item.kind] || 'dash'));
   const main = el('div', 'item-main');
@@ -542,6 +707,7 @@ function itemRow(item) {
     meter.append(fill);
     main.append(meter);
   }
+  if (link && pageOn(link.page)) main.append(linkChip(link));
   row.append(kind, main);
   return row;
 }
@@ -550,11 +716,13 @@ function sectionPills(section) {
   const count = (k) => section.items.filter((i) => i.kind === k).length;
   const pills = [];
   const todo = count('do');
-  if (todo) pills.push(pill(section.title === 'Do now' ? String(todo) : `${todo} to do`, 'accent'));
+  if (todo) pills.push(pill(`${todo} to do`, 'accent'));
   const missing = count('missing');
   if (missing) pills.push(pill(`${missing} missing`, 'warn'));
   const partial = count('partial');
   if (partial) pills.push(pill(`${partial} in progress`, 'info'));
+  const rules = count('rule');
+  if (rules) pills.push(pill(`${rules} rule${rules > 1 ? 's' : ''}`, 'warn'));
   if (section.complete) pills.push(pill('complete', 'good'));
   const warn = count('warn');
   if (warn) pills.push(pill(`${warn} problem${warn > 1 ? 's' : ''}`, 'bad'));
@@ -562,56 +730,139 @@ function sectionPills(section) {
 }
 
 // Re-render without losing the scroll position.
-function swapBody(tab, body) {
+function swapBody(tab, body, id = `${tab}-body`) {
   const panel = $(`tab-${tab}`);
   const scroll = panel.scrollTop;
-  body.id = `${tab}-body`;
-  $(`${tab}-body`).replaceWith(body);
+  body.id = id;
+  $(id).replaceWith(body);
   panel.scrollTop = scroll;
-  if (tab === activeTab) updateCollapseBtn();
+  if (tab === activePage) updateCollapseBtn();
 }
 
-// `extra` puts another group (the Beat tab's kill plan) right after the section titled extra.after.
+function sectionGroup(section) {
+  const details = group(section.title, section.title, { open: !section.collapsed, pills: sectionPills(section) });
+  const list = el('div', 'items');
+  section.items.forEach((item, i) => {
+    const row = itemRow(item, i);
+    if (landing && landing.until > Date.now() && landing.section === section.title && landing.index === i) row.classList.add('flash');
+    list.append(row);
+  });
+  details.append(list);
+  return details;
+}
+
+// `extra` puts another group (the kill plan) right after the section titled extra.after.
 function renderSections(tab, sections, extra = null) {
   const body = el('div');
   for (const section of sections) {
-    const details = group(section.title, section.title, {
-      open: !section.collapsed, hero: section.title === 'Do now', pills: sectionPills(section),
-    });
-    const list = el('div', 'items');
-    for (const item of section.items) list.append(itemRow(item));
-    details.append(list);
-    body.append(details);
+    body.append(sectionGroup(section));
     if (extra && extra.node && section.title === extra.after) body.append(extra.node);
   }
   if (!sections.length) body.append(el('p', 'empty-line', 'Nothing here yet.'));
   swapBody(tab, body);
 }
 
-// ---------- Plan / Brushes / Skills (from the save) ----------
+// ---------- Now: the command centre ----------
+// Answers at a glance: which universe, what its rules are, what clearing it takes and how far you
+// are, what to do next (gathered from every page, each with a link to where it lives), and what
+// needs attention. Everything else stays on its own page.
+
+function renderNow(result, sections) {
+  const body = el('div');
+  const find = (t) => sections.find((s) => s.title === t);
+
+  // 1. The universe, its rules and the clear checklist.
+  const card = el('div', 'now-card');
+  const here = find('This universe');
+  const rules = here ? here.items.map((it, i) => ({ it, i })).filter((r) => r.it.kind === 'rule') : [];
+  const head = el('div', 'now-head');
+  head.append(el('div', 'now-label', 'Working on'), el('div', 'now-uni', result.universeLabel || 'Universe not known yet'));
+  card.append(head);
+  if (here) {
+    const r = el('button', `now-rules${rules.length ? '' : ' none'}`);
+    r.type = 'button';
+    r.append(icon(rules.length ? 'alert' : 'check'), el('span', 'now-rules-text', rules.length
+      ? `${rules.length} special rule${rules.length > 1 ? 's' : ''}: ${rules[0].it.text}${rules.length > 1 ? ` (+${rules.length - 1} more)` : ''}` : 'No special rules'), icon('chevron', 'ico chev'));
+    r.title = 'See the rules on Goal';
+    r.addEventListener('click', () => goTo('goal', 'This universe'));
+    card.append(r);
+  }
+  const check = find('Clear checklist');
+  if (check && check.items.length) {
+    const list = el('div', 'items brief now-check');
+    check.items.forEach((it, i) => list.append(itemRow({ ...it, sub: it.kind === 'have' ? '' : it.sub }, i)));
+    card.append(list);
+    const more = el('div', 'now-card-foot');
+    more.append(linkChip({ page: 'goal', label: 'What clearing it takes' }), linkChip({ page: 'universe', section: 'Clear checklist', label: 'Progress' }));
+    card.append(more);
+  }
+  body.append(card);
+
+  // 2. Next up: Do now, then every "do" line from the other pages, each linked to its page.
+  const next = [];
+  const seen = new Set();
+  const add = (item, link) => { if (!seen.has(item.text)) { seen.add(item.text); next.push({ item, link }); } };
+  const doNow = find('Do now');
+  if (doNow) for (const it of doNow.items) if (it.kind !== 'ok' && it.kind !== 'note') add(it, null);
+  for (const s of sections) {
+    if (s.tab === 'now') continue;
+    s.items.forEach((it, i) => { if (it.kind === 'do') add(it, { page: s.tab, section: s.title, index: i }); });
+  }
+  const nextGroup = group('now:next', 'Next up', { hero: true, pills: next.length ? [pill(String(next.length), 'accent')] : [] });
+  // Headlines only, so the whole list fits at a glance; a click on a line opens its explanation.
+  const list = el('div', 'items brief');
+  if (!next.length) list.append(itemRow((doNow && doNow.items.find((i) => i.kind === 'ok')) || { kind: 'ok', text: 'Nothing urgent right now.' }));
+  for (const { item, link } of next) list.append(itemRow(item, undefined, link || item.link));
+  const notes = doNow ? doNow.items.filter((i) => i.kind === 'note') : [];
+  for (const n of notes) list.append(itemRow(n));
+  nextGroup.append(list);
+  body.append(nextGroup);
+
+  // 3. Needs attention: problems from any page (and game data the helper could not read).
+  const warn = [];
+  for (const s of sections) s.items.forEach((it, i) => { if (it.kind === 'warn') warn.push({ it, link: s.tab === 'now' ? null : { page: s.tab, section: s.title, index: i } }); });
+  if (warn.length) {
+    const g = group('now:warn', 'Needs attention', { pills: [pill(String(warn.length), 'bad')] });
+    const wl = el('div', 'items brief');
+    for (const { it, link } of warn) wl.append(itemRow(it, undefined, link));
+    g.append(wl);
+    body.append(g);
+  }
+  swapBody('now', body);
+}
+
+// ---------- Pages from the save ----------
 
 let strategyShown = '';   // last rendered content, to avoid redrawing (and losing scroll) for nothing
 let strategyTimer = null;
+let lastStrategy = null;  // the last reading, to redraw when modules change
+const SECTION_PAGES = ['goal', 'run', 'fights', 'grow', 'redraw', 'universe', 'feats', 'brush', 'presets'];
 
 function renderStrategy(result) {
   if (result.ok && result.readAt) {
     saveReading = { readAt: result.readAt, saveAgeMs: result.saveAgeMs || 0, universe: result.universe };
     updateSavebar();
   }
+  lastStrategy = result;
   const key = JSON.stringify([result.sections || result.error, result.matrix, result.killPlan]);
   if (key === strategyShown) return;
   strategyShown = key;
-  // Sections marked tab: 'beat', 'brush', 'presets', 'uni' or 'feats' go to those tabs, the rest to Plan.
-  for (const [tab, keep] of [['strategy', (s) => !s.tab], ['beat', (s) => s.tab === 'beat'], ['brush', (s) => s.tab === 'brush'], ['presets', (s) => s.tab === 'presets'], ['uni', (s) => s.tab === 'uni'], ['feats', (s) => s.tab === 'feats']]) {
-    $(`${tab}-empty`).hidden = result.ok;
-    if (!result.ok) { $(`${tab}-empty`).textContent = result.error; $(`${tab}-body`).replaceChildren(); continue; }
-    const extra = tab === 'beat' && result.killPlan ? { after: 'Every run', node: killPlanGroup(result.killPlan) } : null;
-    renderSections(tab, result.sections.filter(keep), extra);
+  for (const page of ['now', ...SECTION_PAGES]) {
+    $(`${page}-empty`).hidden = result.ok;
+    if (!result.ok) { $(`${page}-empty`).textContent = result.error; $(`${page}-body`).replaceChildren(); }
   }
   $('matrix-empty').hidden = Boolean(result.ok && result.matrix);
-  if (!result.ok) $('matrix-empty').textContent = result.error;
-  else if (!result.matrix) $('matrix-empty').textContent = 'No brushes yet.';
-  renderMatrix(result.ok ? result.matrix : null);
+  if (!result.ok) { $('matrix-empty').textContent = result.error; renderMatrix(null); return; }
+  // Lines from a module that is off are left out everywhere (Now included).
+  const sections = result.sections.filter((s) => pageOn(s.tab || 'now'))
+    .map((s) => ({ ...s, items: s.items.filter((i) => !i.module || modules[i.module]) }));
+  for (const page of SECTION_PAGES) {
+    const extra = page === 'run' && result.killPlan ? { after: 'Every run', node: killPlanGroup(result.killPlan) } : null;
+    renderSections(page, sections.filter((s) => s.tab === page), extra);
+  }
+  renderNow(result, sections);
+  if (!result.matrix) $('matrix-empty').textContent = 'No brushes yet.';
+  renderMatrix(result.matrix);
 }
 
 // ---------- Time to reset / softcap goal (Brush tab) ----------
@@ -665,7 +916,7 @@ function initReset() {
   const replan = () => {
     prefs.set('reset', reset);
     renderResetHint();
-    if (activeTab === 'brush') { strategyShown = ''; pollStrategy(); }
+    if (activePage === 'brush') { strategyShown = ''; pollStrategy(); }
   };
   let timer = null;
   const commit = () => {
@@ -712,7 +963,7 @@ function initReset() {
 // The game saves about every 10 seconds; re-read while a tab that uses it is open.
 async function pollStrategy() {
   clearTimeout(strategyTimer);
-  if (!READS_SAVE.has(activeTab)) return;
+  if (!READS_SAVE.has(activePage)) return;
   try {
     renderStrategy(await api.strategy({ reset: resetSetting() }));
   } catch (err) {
@@ -919,8 +1170,8 @@ function waitNote(h) {
   return n;
 }
 
-// Shown on the Beat tab, after "Every run" (which already has the Redraw timing line).
-function killPlanGroup(kp, id = 'beat:killplan') {
+// Shown in Plan › Run, after "Every run" (which already has the Redraw timing line).
+function killPlanGroup(kp, id = 'Kill plan') {
   const pills = [];
   if (kp.steps.length) pills.push(pill(`${kp.steps.length} kills`, 'accent'));
   if (kp.changes.length) pills.push(pill(`${kp.changes.length} to set to 1`, 'warn'));
@@ -985,13 +1236,14 @@ function statChip(n, label, hot) {
   return c;
 }
 
+// Plan › Redraw, under the advice on when to Redraw: what the current Redraw rolled.
 function renderRedraw(r) {
-  $('redraw-empty').hidden = r.ok;
+  $('rolled-empty').hidden = r.ok;
   if (!r.ok) {
     // A save caught mid-write: keep what is on screen and try again on the next poll.
     if (r.retry && redrawShown) return;
-    $('redraw-empty').textContent = r.error;
-    $('redraw-body').replaceChildren();
+    $('rolled-empty').textContent = r.error;
+    $('rolled-body').replaceChildren();
     redrawShown = '';
     return;
   }
@@ -1001,7 +1253,7 @@ function renderRedraw(r) {
   const newCount = r.groups.reduce((n, g) => n + g.sketches.filter((s) => s.isNew).length, 0);
   if (flashedRedraw !== null && r.redrawCount !== flashedRedraw && newCount > 0) {
     api.attention();
-    if (activeTab !== 'redraw') setTabDot('redraw', true);
+    setDot('redraw', true);
   }
   flashedRedraw = r.redrawCount;
 
@@ -1010,6 +1262,7 @@ function renderRedraw(r) {
   redrawShown = key;
 
   const body = el('div');
+  body.append(el('h3', 'page-sub', 'This Redraw'));
   const total = r.scrapCount + r.groups.reduce((n, g) => n + g.sketches.length, 0);
   const chips = el('div', 'summary-chips');
   const newChip = statChip(newCount, 'New', newCount > 0);
@@ -1018,7 +1271,7 @@ function renderRedraw(r) {
     newChip.classList.add('clickable');
     newChip.title = 'Show the new sketches';
     newChip.addEventListener('click', () => {
-      const first = $('redraw-body').querySelector('.sketch-row.new');
+      const first = $('rolled-body').querySelector('.sketch-row.new');
       if (!first) return;
       first.closest('details').open = true;
       first.scrollIntoView({ block: 'center', behavior: 'smooth' });
@@ -1026,18 +1279,12 @@ function renderRedraw(r) {
   }
   chips.append(statChip(r.redrawCount, 'Redraw'), statChip(total, 'Sketches'), statChip(r.scrapCount, 'Scrap'), newChip);
   body.append(chips);
-  // In universes where a first win removes a sketch, the kill plan on Beat orders those wins; point there.
+  // In universes where a first win removes a sketch, the kill plan orders those wins; point there.
   if (r.killPlan) {
     const link = el('button', 'jump-row');
     link.type = 'button';
-    link.append(icon('target'), el('span', 'jump-text', 'What to fight, in what order: Kill plan on Beat'), icon('arrow'));
-    link.addEventListener('click', () => {
-      selectTab('beat');
-      requestAnimationFrame(() => {
-        const plan = $('beat-body').querySelector('details[data-id="beat:killplan"]');
-        if (plan) { plan.open = true; plan.scrollIntoView({ block: 'start' }); }
-      });
-    });
+    link.append(icon('target'), el('span', 'jump-text', 'What to fight, in what order: Kill plan in Plan › Run'), icon('arrow'));
+    link.addEventListener('click', () => goTo('run', 'Kill plan'));
     body.append(link);
   }
 
@@ -1059,7 +1306,7 @@ function renderRedraw(r) {
     body.append(details);
   }
   if (unrolled.length) body.append(el('p', 'foot-note', `Not rolling yet (0% chance): ${unrolled.join(' · ')} unlocked.`));
-  swapBody('redraw', body);
+  swapBody('redraw', body, 'rolled-body');
 }
 
 async function pollRedraw() {
@@ -1070,7 +1317,7 @@ async function pollRedraw() {
     renderRedraw({ ok: false, error: String(err.message || err) });
   }
   // Every 2 s while the tab is open; slower in the background, just to notice new sketches.
-  redrawTimer = setTimeout(pollRedraw, activeTab === 'redraw' ? 2000 : 10000);
+  redrawTimer = setTimeout(pollRedraw, activePage === 'redraw' ? 2000 : 10000);
 }
 
 // ---------- Cooldown dock (Showdown, Meditation) and secret codes ----------
@@ -1129,9 +1376,9 @@ function renderFeatAlerts(list) {
     prefs.set('featAlertsSeen', [...seen, ...fresh.map((f) => f.id)]);
   }
   const open = list.filter((f) => !dismissed.has(f.id));
-  setTabDot('feats', open.length > 0 && activeTab !== 'feats');
-  // On the Feats tab the same feats head the page, so the dock stays quiet there.
-  const show = activeTab === 'feats' ? [] : open;
+  setDot('feats', open.length > 0);
+  // On the Feats page the same feats head it, so the dock stays quiet there.
+  const show = activePage === 'feats' ? [] : open;
   const key = show.map((f) => f.id + f.sub).join('|');
   if (key === featsShown) return;
   featsShown = key;
@@ -1161,10 +1408,14 @@ function renderFeatAlerts(list) {
 
 function renderTimers() {
   updateSavebar();
-  $('timers').hidden = !cooldowns;
+  // The dock holds three modules: feat alerts, code alerts and the timers; it goes when all are off.
+  const any = modules.timers || modules.codes || modules.feats;
+  $('timers').hidden = !cooldowns || !any;
   if (!cooldowns) return;
-  renderFeatAlerts(cooldowns.feats || []);
-  renderCodeAlerts(cooldowns.codes || []);
+  renderFeatAlerts(modules.feats ? cooldowns.feats || [] : []);
+  renderCodeAlerts(modules.codes ? cooldowns.codes || [] : []);
+  $('timers').querySelector('.timer-row').hidden = !modules.timers;
+  if (!modules.timers) return;
   for (const name of TIMERS) {
     const t = cooldowns[name];
     const row = $(`timer-${name}`);
@@ -1213,8 +1464,12 @@ async function start() {
   initReset();
   startUpdates();
   showIdle('Loading the game data…', 'The first run reads the sketches from your Rejected Draft install, which takes a moment.', 'loading');
-  // Reopen on the tab used last; it fills in once the game data has loaded.
-  selectTab(prefs.get('tab', 'critique'));
+  renderModuleList();
+  for (const btn of document.querySelectorAll('.tab')) btn.hidden = !NAV.find((n) => n.id === btn.dataset.tab).pages.some(([id]) => pageOn(id));
+  setStatusVisible();
+  // Reopen on the page used last (older tab names are mapped to where their content went); it fills
+  // in once the game data has loaded.
+  selectTab(prefs.get('tab', 'now'));
   const init = await api.init();
   if (!init.ok) {
     setStatus('error', 'No data');
