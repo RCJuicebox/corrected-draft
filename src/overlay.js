@@ -1127,13 +1127,14 @@ const chanceText = (c) => (c === null ? '' : c >= 0.995 ? '100%' : c > 0 && c < 
 
 // Kill plan (killplan.js): what to kill next, in what order, and the priorities that make
 // auto-challenge do it.
-function planSketchRow(r, lead, note) {
+function planSketchRow(r, lead, note, ...extra) {
   const row = el('div', 'sketch-row');
   row.append(el('span', `rar-dot r-${r.rarity}`));
   const name = el('span', 'sk-name', `${lead}${r.name}`);
   const gains = r.gains.filter((g) => STAT_SHORT[g.stat] || r.gains.length <= 2);
   if (gains.length) name.append(el('span', 'sk-sub', gainText(gains)));
   if (note) name.append(note);
+  for (const x of extra) if (x) name.append(x);
   const tags = el('span', 'tags');
   if (r.toolSource) tags.append(pill('Artist tool', 'accent'));
   if (r.isNew) tags.append(pill('New', 'accent'));
@@ -1151,6 +1152,28 @@ function removesNote(x, prefix = '→ removes ', worth = 0.03) {
   return n;
 }
 const pctOf = (c) => `${Math.round((c || 0) * 100)}%`;
+
+// A preset to wear by hand for a kill (strategy.brushSwap): Auto On would load the first preset in
+// the row whose currency the sketch pays, which can leave Concept milestone progress behind.
+const multText = (v) => `×${Number(Number(v).toPrecision(3))}`;
+function brushNote(b, prev) {
+  if (!b) return null;
+  const n = el('span', 'sk-sub removes');
+  const same = (prev && prev.preset === b.preset) || b.on;
+  const how = same ? (b.auto ? `keep Auto off and ${b.preset} on` : `keep ${b.preset} on`)
+    : b.auto ? `${prev ? 'keep Auto off and switch to' : 'turn Auto off and wear'} ${b.preset} (preset ${b.slot})` : `wear ${b.preset} (preset ${b.slot})`;
+  const pay = `${b.up.cur} ${multText(b.up.from)} → ${multText(b.up.to)}${b.down ? `, ${b.down.cur} ${multText(b.down.from)} → ${multText(b.down.to)}` : ''}`;
+  const gets = b.what.length ? ` That gets ${b.what.join(', ')}${b.was.length ? ` instead of ${b.was.join(', ')}` : ''}.` : '';
+  n.append(el('b', 'hit', 'Brush: '), `${how} for all its fights until it is maxed (${pay}${b.autoPreset ? `; Auto would load ${b.autoPreset}` : ''}).${gets}`);
+  return n;
+}
+// The kill after a brush swap: Auto back on first.
+function autoBackNote(prev) {
+  const n = el('span', 'sk-sub removes');
+  n.append(el('b', 'hit', 'Brush: '), prev.name ? `turn Auto back on before this one (${prev.name} is done with ${prev.brush.preset}).`
+    : `turn Auto back on before this one (Auto is off${prev.brush.preset ? ` with ${prev.brush.preset} on` : ''}).`);
+  return n;
+}
 
 // Why a sketch is held back (what its first win would cost you now) and what ends the wait.
 function waitNote(h) {
@@ -1196,6 +1219,20 @@ function killPlanGroup(kp, id = 'Kill plan') {
     list.append(el('div', 'sketch-row none', kp.lead ? `${kp.steps[0].name} is at priority 1: fight it before the rest` : 'Every planned kill is at priority 1'));
   }
 
+  // Brush swaps in fight order: farming first (beaten sketches still paying), then the kills. A row
+  // after a swap says to turn Auto back on; a swap at the end gets its own line.
+  // The last row's sketch while it had a hand-picked brush with Auto off; Auto off in the save
+  // counts as one, so the first row that wants Auto says to turn it back on.
+  let prevBrush = kp.brushes && kp.brushes.autoOff ? { name: null, brush: { preset: kp.brushes.worn } } : null;
+  const brushNotes = (s) => {
+    const p = prevBrush;
+    prevBrush = s.brush && s.brush.auto ? s : null;
+    if (s.brush) return brushNote(s.brush, p && p.brush);
+    return p ? autoBackNote(p) : null;
+  };
+  for (const f of kp.farming || []) {
+    list.append(planSketchRow(f, 'Farming: ', el('span', 'sk-sub removes', `${f.wins} of its wins so far`), brushNotes(f)));
+  }
   kp.steps.slice(0, 12).forEach((s, i) => {
     const note = s.kind === 'stone'
       ? removesNote(s.removes, `Kill to see ${s.reveals} more sketch${s.reveals === 1 ? '' : 'es'} · removes `, kp.worth)
@@ -1207,8 +1244,9 @@ function killPlanGroup(kp, id = 'Kill plan') {
     // How much it multiplies this run's ATK and HP, when that is why it is here.
     const rise = s.raises ? [s.raises.atk >= 1.1 ? `ATK ×${Number(s.raises.atk.toPrecision(2))}` : '', s.raises.hp >= 1.1 ? `HP ×${Number(s.raises.hp.toPrecision(2))}` : ''].filter(Boolean).join(', ') : '';
     if (rise && note) note.prepend(el('b', '', `This run: ${rise} · `));
-    list.append(planSketchRow(s, `${i + 1}. `, note));
+    list.append(planSketchRow(s, `${i + 1}. `, note, brushNotes(s)));
   });
+  if (prevBrush) list.append(el('div', 'sketch-row none', prevBrush.name ? `Brush: when ${prevBrush.name} is maxed, turn Auto back on.` : 'Brush: Auto is off; turn it back on for your next fights.'));
   if (kp.steps.length > 12) list.append(el('div', 'meta-line', `+${kp.steps.length - 12} more kills after these.`));
   // Held back: worth having, but its first win now would remove something else worth having.
   for (const h of kp.holds) list.append(planSketchRow(h, 'Wait: ', waitNote(h)));

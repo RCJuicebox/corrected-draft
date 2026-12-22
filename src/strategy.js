@@ -3559,9 +3559,11 @@ function wrongBrushItem(ctx) {
     sub: `${list.slice(0, 3).map(one).join('. ')}.${list.length > 3 ? ` ${list.length - 3} more.` : ''} When a sketch pays several currencies, the game loads the preset that comes first in the row. Put the highest currency first: ${ALL_CURRENCIES.slice().reverse().map(abbr).join(', ')} (Brushes, Presets). Or turn Auto Off and wear your ${curs[0]} brush for ${top.name}.` };
 }
 // What one sketch pays in a currency over a whole run from 0 wins (power of ten), unboosted, with
-// the brush the game puts on for it (`planned`: with the presets in the recommended order).
-function conceptRunLog(ctx, x, cur, from = 0, planned = false) {
-  let l = fightRewardLog(ctx, x, cur, planned);
+// the brush the game puts on for it (`planned`: with the presets in the recommended order;
+// `effects`: with these brush effects on instead, a preset worn with Auto off).
+function conceptRunLog(ctx, x, cur, from = 0, planned = false, effects = null) {
+  let l = effects ? rewardLog(ctx, x, cur) : fightRewardLog(ctx, x, cur, planned);
+  if (effects && l !== -Infinity) l += Math.log10(Number(effects[`reward:${cur}`]) || 1) - Math.log10(Number(ctx.equippedEffects[`reward:${cur}`]) || 1);
   if (l === -Infinity) return l;
   if ((ctx.state.boostedSketchIds || []).includes(x.id)) l -= Math.log10(1 + (Number(ctx.fund.rewardBoosterEffect) || 50) / 100);
   const d = Number(ctx.fund.rewardDecay) || 1;
@@ -3635,7 +3637,7 @@ const conceptStepLog = (level) => (level === 1 ? LINK_ON_LOG : milestoneStepLog(
 // A sketch that closes only part of the gap to the next milestone gets that share of it, at half,
 // so the plan keeps it away from removals. Pay to a currency with a scaling generator counts what
 // the generator then adds for the rest of the run (Cat-Ear Girl doubling the Graphite generator).
-function conceptNow(ctx, id) {
+function conceptNow(ctx, id, effects = null) {
   const x = ctx.info.get(id);
   if (!x) return { pts: 0, what: [] };
   const from = num((ctx.state.sketchRunVictories || {})[id]);
@@ -3644,7 +3646,7 @@ function conceptNow(ctx, id) {
   const what = [];
   const links = [...conceptList(ctx).map((c) => ({ c, perm: false })), ...permanentConceptList(ctx).map((c) => ({ c, perm: true }))];
   for (const { c, perm } of links) {
-    let l = conceptRunLog(ctx, x, c.currency, from);
+    let l = conceptRunLog(ctx, x, c.currency, from, false, effects);
     if (l === -Infinity) continue;
     const k = conceptGenNow(ctx, c.currency);
     const genLog = k > 0 ? Math.log10(1 + k) : 0;
@@ -3675,6 +3677,66 @@ function conceptNow(ctx, id) {
     if (share >= 0.01) what.push(`${c.currency} M${have + 1} (${Math.round(share * 100)}% of the gap)`);
   }
   return { pts, what };
+}
+// A preset to wear by hand for this sketch's remaining wins, when the one the game puts on (Auto
+// On loads the first preset in the row whose currency it pays; SPR before ACR) leaves Concept
+// milestone progress behind: Demon Hand pays Acrylic ×666 and Spray ×66.6 a win, and SPR's Spray
+// ×71 gets about 1M Spray of a 3B gap where ACR's Acrylic ×38.9 gets 7% of Acrylic's. Null when
+// the default is right (within ×1.5, or under 1% of a gap either way).
+const SWAP_MIN_PTS = 0.0015; // a 1% share of a ×1000 step's gap (CONCEPT_PTS × 3 × CONCEPT_PARTIAL × 1%)
+function brushSwap(ctx, id) {
+  const x = ctx.info.get(id);
+  if (!x) return null;
+  const col = ctx.mv.collectibles || {};
+  const limit = Number(((ctx.universe || {}).constraints || {}).brushPresetLimit) || Infinity;
+  const presets = (col.presets || []).slice(0, limit);
+  const usable = usableBrushes(ctx);
+  const hasAuto = (ctx.mv.firstClearPerkIds || []).includes('advanced-brush-settings');
+  const pays = (x.rewards || []).filter((r) => r.amount > 0 && effectWorksIn(ctx.universe, `reward:${r.currency}`)).map((r) => r.currency);
+  if (!pays.length) return null;
+  const effOf = (p) => {
+    const eff = {};
+    for (const b of ((p && p.brushIds) || []).map((bid) => usable.find((u) => u.id === bid)).filter(Boolean)) for (const [k, v] of Object.entries(b.effects || {})) eff[k] = (eff[k] || 1) * (Number(v) || 1);
+    return eff;
+  };
+  // Measured against what Auto On loads (the first preset in the row whose currency it pays, else
+  // the chosen one), even while Auto is off, so the plan can say when to turn it back on.
+  const autoIdx = hasAuto ? presets.findIndex((p) => p && p.brushIds != null && (p.battleCurrencies || []).some((c) => pays.includes(c))) : -1;
+  const now = hasAuto ? effOf(presets[autoIdx >= 0 ? autoIdx : col.selectedBrushPreset]) : ctx.equippedEffects;
+  const mult = (eff, cur) => Number(eff[`reward:${cur}`]) || 1;
+  const base = conceptNow(ctx, id, now);
+  let best = null;
+  const seen = new Set();
+  presets.forEach((p, i) => {
+    if (!p || p.brushIds == null) return;
+    const eff = effOf(p);
+    // Only presets that raise one of its currencies; the same effects once.
+    if (!pays.some((c) => mult(eff, c) > mult(now, c) * 1.01)) return;
+    const sig = pays.map((c) => mult(eff, c)).join('|');
+    if (seen.has(sig)) return;
+    seen.add(sig);
+    const c = conceptNow(ctx, id, eff);
+    if (!best || c.pts > best.c.pts) best = { i, p, eff, c };
+  });
+  if (!best || best.c.pts < base.pts * 1.5 || best.c.pts - base.pts < SWAP_MIN_PTS) return null;
+  const ratio = (c) => mult(best.eff, c) / mult(now, c);
+  const up = pays.slice().sort((a, b) => ratio(b) - ratio(a))[0];
+  const down = pays.filter((c) => ratio(c) < 0.99).sort((a, b) => ratio(a) - ratio(b))[0] || null;
+  const name = (i) => (presets[i] && presets[i].name) || `preset ${i + 1}`;
+  return {
+    auto: hasAuto, preset: name(best.i), slot: best.i + 1, autoPreset: autoIdx >= 0 ? name(autoIdx) : null,
+    on: !autoBrushOn(ctx) && col.selectedBrushPreset === best.i, // already worn, with Auto off
+    up: { cur: up, from: mult(now, up), to: mult(best.eff, up) },
+    down: down ? { cur: down, from: mult(now, down), to: mult(best.eff, down) } : null,
+    what: best.c.what, was: base.what, c: best.c,
+  };
+}
+// What the Kill plan needs to say about brushes now: whether Auto can be used, is off, and what is worn.
+function brushState(ctx) {
+  const col = ctx.mv.collectibles || {};
+  const hasAuto = (ctx.mv.firstClearPerkIds || []).includes('advanced-brush-settings');
+  const p = (col.presets || [])[col.selectedBrushPreset];
+  return { hasAuto, autoOff: hasAuto && !autoBrushOn(ctx), worn: p ? p.name || `preset ${col.selectedBrushPreset + 1}` : null };
 }
 // The Artist out of reach this run: even your best run here wins under the retry goal (2% a try
 // with Auto Retry) without more ATK or HP. Then a run is for QE, which buys the ATK and HP.
@@ -4135,9 +4197,20 @@ function killPlanInputs(state, data, history = []) {
     }
   } catch { /* kill plan uses its own values */ }
   // Concept milestones this run (QE), on top: in the same points.
+  // With a brush swap where the default preset leaves milestone progress behind: the plan counts
+  // the swapped worth and its rows say which preset to wear (unbeaten ones, and beaten ones still
+  // being farmed to Max Victories).
   const concepts = {};
+  const swaps = {};
   try {
-    for (const id of ids) { const c = conceptNow(ctx, id); if (c.pts > 0) concepts[id] = c; }
+    const farming = (state.availableSketches || []).filter((id) => ctx.info.has(id) && (wins[id] || 0) > 0 && (wins[id] || 0) < ctx.maxVictories);
+    for (const id of [...ids, ...farming]) {
+      let c = null;
+      try { const s = brushSwap(ctx, id); if (s) { swaps[id] = s; c = s.c; } } catch { /* the default brush */ }
+      if (!ids.includes(id)) continue;
+      if (!c) c = conceptNow(ctx, id);
+      if (c.pts > 0) concepts[id] = c;
+    }
   } catch { /* without them */ }
   let softcap = null;
   try { softcap = activeSoftcapTarget(ctx); } catch { /* shown without it */ }
@@ -4153,7 +4226,9 @@ function killPlanInputs(state, data, history = []) {
     }
     return null;
   };
-  return { chances, tool, values, concepts, need, growth: runGrowth(ctx), softcap: artistSoftcapText(ctx) || softcapText(ctx, softcap, tool) };
+  let brushes = null;
+  try { brushes = brushState(ctx); } catch { /* not shown */ }
+  return { chances, tool, values, concepts, swaps, brushes, need, growth: runGrowth(ctx), softcap: artistSoftcapText(ctx) || softcapText(ctx, softcap, tool) };
 }
 
 // What a sketch's full run of rewards adds to this run's ATK and HP, on top of `added` (battle ATK

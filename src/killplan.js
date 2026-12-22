@@ -54,6 +54,9 @@ function killPlan(state, data, inputs) {
   const seed = removalSeedOf(state);
   const chances = inputs.chances || {};
   const tool = inputs.tool || null;
+  // Presets to wear by hand (strategy.brushSwap), without the worth they were weighed by.
+  const swaps = inputs.swaps || {};
+  const brushOf = (id) => { const w = swaps[id]; if (!w) return null; const { c, ...rest } = w; return rest; };
 
   // A sketch's worth: its stat rewards as a share of your battle stats (each victory's reward
   // decays like currency, so a maxed sketch gives eff × amount), a new Glossary entry (a
@@ -115,6 +118,7 @@ function killPlan(state, data, inputs) {
       chance: typeof chances[id] === 'number' ? chances[id] : null,
       hidden: hidden.has(id),
       priority: Object.prototype.hasOwnProperty.call(priorities, id) ? priorities[id] : null,
+      brush: brushOf(id),
     };
   };
 
@@ -263,6 +267,9 @@ function killPlan(state, data, inputs) {
       return { ...describe(id), removes, until };
     });
   const junk = unbeaten.filter((id) => !planned.has(id) && !keep(id));
+  // Beaten sketches still paying (fought before new first wins) that want a brush by hand.
+  const farming = available.filter((id) => (runWins[id] || 0) > 0 && runWins[id] < maxWins && !hidden.has(id) && swaps[id])
+    .map((id) => ({ ...describe(id), wins: runWins[id] }));
 
   // Priorities: the plan changes after every kill, so it doesn't juggle 1–5 and X. Every planned
   // kill goes to 1 and the rest stays as you have it; the plan is redone after every save.
@@ -280,7 +287,7 @@ function killPlan(state, data, inputs) {
     .map((s) => ({ id: s.id, name: info.get(s.id).name, rarity: info.get(s.id).rarity, from: label(priorities[s.id]), to: '1', hidden: hidden.has(s.id) }));
 
   return {
-    steps, holds, later: later.map((l) => ({ ...l, atRisk: rarityThreat(l, steps) })), junkCount: junk.length,
+    brushes: inputs.brushes || null, steps, holds, farming, later: later.map((l) => ({ ...l, atRisk: rarityThreat(l, steps) })), junkCount: junk.length,
     changes, lead: lead ? lead.id : null, stillPaying, maxPriority, tool: tool ? { cur: tool.cur, brush: tool.brush } : null, softcap: inputs.softcap || null,
     unbeaten: unbeaten.length, measuring: sim ? sim.left : 0, scored: sim ? 'artist' : 'stats', worth: WORTH,
   };
