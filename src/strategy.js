@@ -2215,8 +2215,10 @@ function nextBrush(ctx) {
 // Feat medals: an earned medal multiplies currency rewards by 1 + (featBase − 1)/10, an enhanced
 // one by featBase (applied before the reward exponent). The n-th enhancement costs
 // 10 × base^(n(n−1)/2) × 0.99^stacks of your largest currency, and only in Home
-// (getMedalCost / purchaseMedal in the game's store).
-function medalAdvice(ctx, purchased, unenhanced) {
+// (getMedalCost / purchaseMedal in the game's store). Medals the game enhances by itself (the
+// `autoPurchase` ones) sit in the save's purchasedMedals too, but don't count toward the price.
+const autoMedals = (ctx) => new Set((ctx.data.feats || []).filter((f) => f.auto).map((f) => f.id));
+function medalAdvice(ctx, enhanced, unenhanced) {
   if (!unenhanced.length) return null;
   const { state, mv, universe } = ctx;
   const featBase = Number((state.fundamentals || {}).featBase) || 1.1;
@@ -2224,7 +2226,7 @@ function medalAdvice(ctx, purchased, unenhanced) {
   const base = Math.max(1.075, 1.1 - Math.max(0, Number(eff.featMedalCostBaseReduction) || 0));
   const discountLog = Math.floor(Math.max(0, Number(eff.featMedalCostReductionStacks) || 0)) * Math.log10(0.99);
   const costLog = (n) => 1 + (n * (n - 1) / 2) * Math.log10(base) + discountLog;
-  const n = purchased.size + 1;
+  const n = enhanced.length + 1;
   const richest = Object.entries(state.currencies || {}).map(([c, v]) => [c, lg(v)]).sort((a, b) => b[1] - a[1])[0] || ['', -Infinity];
   let affordable = 0;
   while (affordable < unenhanced.length && costLog(n + affordable) <= richest[1]) affordable++;
@@ -2547,8 +2549,10 @@ function multiverseNext(ctx) {
   const completed = new Set(mv.completedUniverseIds || []);
   const unlocked = new Set(mv.unlockedUniverseIds || []);
   const medals = new Set(state.purchasedMedals || []);
-  const unenhanced = (state.achievedMedals || []).filter((m) => !medals.has(m));
-  const medalItem = medalAdvice(ctx, medals, unenhanced);
+  const auto = autoMedals(ctx);
+  const enhanced = [...medals].filter((m) => !auto.has(m));
+  const unenhanced = (state.achievedMedals || []).filter((m) => !medals.has(m) && !auto.has(m));
+  const medalItem = medalAdvice(ctx, enhanced, unenhanced);
   if (medalItem) items.push(medalItem);
   const done = (difficulty) => [...completed].filter((id) => (ctx.universes.find((u) => u.id === id) || {}).difficulty === difficulty).length;
   for (const [tier, [prev, need]] of Object.entries(GATE)) {
@@ -2570,7 +2574,7 @@ function multiverseNext(ctx) {
   const m5 = ctx.universes.find((u) => u.id === 'mv-medium-5');
   if (m5 && unlocked.has(m5.id) && !completed.has(m5.id)) warn.push(`${m5.typeCode}: at most ${m5.constraints.maxRedraws || 20} Redraws; wait until you have cleared an Orthogonal universe`);
   const e1 = ctx.universes.find((u) => u.id === 'mv-easy-1');
-  if (e1 && unlocked.has(e1.id) && !completed.has(e1.id) && medals.size < 50) warn.push(`${e1.typeCode}: the game warns about it below 50 enhanced medals (you have ${medals.size})`);
+  if (e1 && unlocked.has(e1.id) && !completed.has(e1.id) && enhanced.length < 50) warn.push(`${e1.typeCode}: the game warns about it below 50 enhanced medals (you have ${enhanced.length}; automatic medals don't count)`);
   if (warn.length) items.push({ kind: 'skip', text: 'Hold off on', sub: warn.join(' · ') });
   return items;
 }

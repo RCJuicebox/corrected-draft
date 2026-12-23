@@ -163,6 +163,12 @@ value = base ^ (1 + RewardExponent)                  (the exponent only applies 
   - Each second, it makes 0.01% of the Acrylic you have won in battle this Redraw.
   - `data/sketches.json` → `tools` lists every tool, with its cost and unlock key.
 
+### Feat medal prices (`getMedalCost`, `purchaseMedal`)
+
+- The n-th enhancement costs `10 × 1.1^(n(n−1)/2)`, paid from your largest currency, only in 00-0000.
+- `n` leaves out the medals the game enhances by itself (`autoPurchase`), although the save lists
+  them in `purchasedMedals` too. The "below 50 medals" warning on PR-Ȧ7Ø9 uses the same count.
+
 ### Stats (`_e`, `bh`)
 
 - Final stat = (base + battle stats) × the product of the multiplicative shop upgrades, plus the
