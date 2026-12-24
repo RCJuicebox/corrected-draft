@@ -121,12 +121,14 @@ const capStack = (name, v) => (name === 'BlackFlame' ? Math.min(99, v)
   : name === 'Hinder' || name === 'Hypnotize' || name === 'BananaPeel' || name === 'Paralysis' ? Math.min(1000, v) : v);
 
 // `trace`, when given, is called after every event with (seconds, event, player, enemy), for debugging.
-function fight(P, E, ta, R, maxSec, caps = {}, trace = null) {
+// `start` ({ hp, st }) is what you carry in from the last fight; without it you start fresh.
+function fight(P, E, ta, R, maxSec, caps = {}, trace = null, start = null) {
   const mk = (s, isPlayer) => ({
     s, isPlayer, hp: s.maxHp || 1, max: s.maxHp || 1, st: {}, last: 0,
     imm: new Set(Array.isArray(s.immunities) ? s.immunities : []),
   });
   const p = mk(P, true), e = mk(E, false);
+  if (start && start.hp > 0) { p.hp = start.hp; p.st = { ...start.st }; }
   const g = (s, k, d = 0) => (typeof s[k] === 'number' ? s[k] : d);
   const roll = (pct) => pct > 0 && R() * 100 < pct; // `he`: chance in percent
   const chance = (x) => x > 0 && R() < x; // `rt`: chance as a fraction
@@ -629,7 +631,7 @@ function fight(P, E, ta, R, maxSec, caps = {}, trace = null) {
       // What did the damage in the last 10 seconds: the source that finished the fight.
       const by = {};
       for (let i = log.length - 1; i >= 0 && log[i][0] >= now - 10000; i--) by[log[i][1]] = (by[log[i][1]] || 0) + log[i][2];
-      return { win: true, t: now / 1000, by };
+      return { win: true, t: now / 1000, by, left: { hp: p.hp, st: p.st }, over: -e.hp / e.max };
     }
     if (p.hp <= 0) return { win: false, t: now / 1000 };
   }
@@ -669,6 +671,36 @@ function simulate(P, sketch, universe, ta, { runs = 120, maxSec = 600, caps = nu
     winFast: wins ? winTimes[Math.floor(wins * 0.1)] : Infinity, ttk: wins ? winT / wins : Infinity, ttd: losses ? lossT / losses : Infinity, timeouts: runs - wins - losses, unknown };
   if (cache.size > 2000) cache.clear();
   cache.set(key, res);
+  return res;
+}
+
+// Fights the way they really follow each other, for the fight log. Auto Challenge starts the next
+// fight straight after a win with the HP and debuffs you have left (`challengeSketch(id, true)` in
+// the game); only a death, or HP at 0, gives a fresh start. `chained` off: every fight is fresh.
+// `overkill` is the game's overkillMultiplier: `extra` is the mean number of victories it adds to a
+// win, at most `room` (victories left on the sketch, plus one).
+const seriesCache = new Map();
+function series(P, sketch, universe, ta, { runs = 120, maxSec = 600, erased = false, chained = false, overkill = 0, room = 1000 } = {}) {
+  const caps = P._caps || {};
+  const key = JSON.stringify([sketch.id, universe ? universe.id : '', ta, runs, maxSec, erased, chained, overkill, room, sketch.stats, caps, P]);
+  if (seriesCache.has(key)) return seriesCache.get(key);
+  const E = scaleEnemy(sketch.stats || {}, universe);
+  if (erased) E.isPreciseErased = true;
+  let seed = 2166136261;
+  for (const ch of `series:${sketch.id}`) seed = Math.imul(seed ^ ch.charCodeAt(0), 16777619);
+  const R = rng(seed);
+  let wins = 0, extra = 0, n = 0, start = null;
+  while (n < runs) {
+    const r = fight(P, E, ta, R, maxSec, caps, null, start);
+    n++;
+    start = chained && r.win ? r.left : null;
+    if (r.win) { wins++; extra += Math.min(Math.floor(r.over * overkill), room, 1000); }
+    if (n === 30 && wins === 0) break;
+    if (n === 30 && wins === 30 && !chained) break;
+  }
+  const res = { winRate: wins / n, extra: wins ? extra / wins : 0, unknown: unmodeledStats(P, E) };
+  if (seriesCache.size > 500) seriesCache.clear();
+  seriesCache.set(key, res);
   return res;
 }
 
@@ -723,4 +755,4 @@ function artistAt(stats, level = 0) {
   return out;
 }
 
-module.exports = { simulate, longShot, scaleEnemy, setStatDefs, unmodeledStats, fight, rng, artistAt };
+module.exports = { simulate, series, longShot, scaleEnemy, setStatDefs, unmodeledStats, fight, rng, artistAt };

@@ -6,7 +6,7 @@
 // estimates: they ignore status effects and other rarer mechanics.
 
 const crypto = require('crypto');
-const { simulate, longShot, scaleEnemy, setStatDefs, artistAt } = require('./combat');
+const { simulate, series, longShot, scaleEnemy, setStatDefs, artistAt } = require('./combat');
 const { summarize: summarizeFights } = require('./fights');
 const { planBrushes } = require('./brushplan');
 const feats = require('./feats');
@@ -3073,14 +3073,26 @@ function universePlan(ctx) {
 }
 
 // Win chance against one sketch from a save, without the rest of the analysis (for the fight
-// log, which asks after every save write). Returns { winRate, unknown } or null.
+// log, which asks after every save write), as the fight really starts: an erased sketch at its
+// lower HP, and under Auto Challenge with the HP and debuffs left from the last win.
+// `perWin` is how many victories one win adds: 1, plus overkill, plus Victory Lap's 1 + extra.
+// Returns { winRate, perWin, unknown } or null.
 function predictWin(state, data, id) {
   const s = (data.sketchInfo || []).find((x) => x.id === id);
   if (!s) return null;
   setStatDefs(data.statTable);
   const universe = (data.universes || []).find((u) => u.id === (state.multiverse || {}).currentUniverseId) || null;
-  const r = estimateFight(combatPlayer(state), s, universe, Number((state.fundamentals || {}).timeAcceleration) || 1);
-  return { winRate: r.winRate, unknown: r.unknown };
+  const fund = state.fundamentals || {};
+  const f = asFought(state, s);
+  const left = Math.max(0, (Number(fund.maxVictories) || 10) - (Number((state.sketchVictories || {})[id]) || 0));
+  const r = series(combatPlayer(state), f.erasedDiv ? erasedView(f) : f, universe, Number(fund.timeAcceleration) || 1, {
+    erased: !!f.erasedDiv,
+    chained: !!(state.autoChallengeUnlocked && state.autoChallengeActive),
+    overkill: Number(fund.overkillMultiplier) || 0,
+    room: left + 1,
+  });
+  const lap = state.victoryLapActive ? 1 + (Number(fund.extraVictoriesPerWin) || 0) : 0;
+  return { winRate: r.winRate, perWin: Math.max(1, Math.min(1 + r.extra + lap, left || 1)), unknown: r.unknown };
 }
 
 // Real fight results next to the predicted odds (the fight log in main.js / fights.js).
@@ -3105,7 +3117,7 @@ function predictionCheck(ctx) {
   }
   const good = sum.rows.filter((x) => !x.off && x.fights >= 3 && x.predicted !== null);
   if (good.length) items.push({ kind: 'note', text: `Matching: ${good.slice(0, 10).map((r) => `${name(r.id)} (${pct(r.predicted)} said, ${r.wins}/${r.fights} won)`).join(', ')}${good.length > 10 ? `, +${good.length - 10} more` : ''}.` });
-  items.push({ kind: 'note', text: 'Wins are counted from the victory counter, so a lopsided win with Overkill can count as more than one fight.' });
+  items.push({ kind: 'note', text: 'These odds count erased sketches and the HP and debuffs Auto Challenge carries over from the last win, so they can be lower than the fresh-start odds in the Fight plan. Wins are worked out from the victory counter, less Victory Lap and the usual Overkill.' });
   return items;
 }
 

@@ -3,12 +3,16 @@
 // The save has no fight log, only counters, so each save write is compared with the one before:
 //   losses  the rise in redrawDeaths, put down to lastEnemyId (the sketch being fought). If that
 //           sketch also gained wins between the two saves, the last fight was a win and the
-//           loss came from an earlier fight against an unknown sketch: it is not logged.
+//           loss came from an earlier fight against an unknown sketch: it is not logged. The
+//           exception is a sketch that was already the last enemy before, with no other sketch
+//           won in between: the loss is its own.
 //   wins    the rise in a sketch's sketchRunVictories. One win can add several victories
-//           (extra victories per win, overkill), so wins = rise / (1 + extra victories per win),
-//           at least 1. Overkill only happens in lopsided fights, so close fights count right.
+//           (Victory Lap, overkill), so wins = rise / `perWin` from the prediction, at least 1.
+// Both are counted from the highest value seen this Redraw. An older save coming back (a reload,
+// or two copies of the game writing the same slot) would otherwise log the same fights again.
 // The prediction is the win chance worked out from the save written before those fights.
-// Kept on disk (fight-log.json in the helper's data folder) so it builds up across sessions.
+// Kept on disk (fight-log-2.json in the helper's data folder) so it builds up across sessions.
+// The older fight-log.json counted wins and odds wrongly and is left alone, unread.
 
 const fs = require('fs');
 
@@ -18,13 +22,9 @@ const MAX_GAP_MS = 120000; // a longer gap between saves means offline progress:
 function createFightTracker({ file, predict }) {
   let log = [];
   try { log = JSON.parse(fs.readFileSync(file, 'utf8')).filter((e) => e && e.id && (e.result === 'win' || e.result === 'loss')); } catch { /* none yet */ }
-  // Logs from before that rule: drop a loss logged at the same moment as a win on the same sketch.
-  const winAt = new Set(log.filter((e) => e.result === 'win').map((e) => `${e.id}|${e.t}`));
-  const cleaned = log.filter((e) => !(e.result === 'loss' && winAt.has(`${e.id}|${e.t}`)));
-  const dirtyOnLoad = cleaned.length !== log.length;
-  log = cleaned;
   let prev = null;
-  let dirty = dirtyOnLoad;
+  let peak = null; // the highest counters seen this Redraw: { redraw, universe, deaths, wins }
+  let dirty = false;
 
   const snap = (state, mtime) => ({
     state, mtime,
@@ -41,13 +41,21 @@ function createFightTracker({ file, predict }) {
     const cur = snap(state, mtime);
     const before = prev;
     prev = cur;
+    if (!peak || peak.redraw !== cur.redraw || peak.universe !== cur.universe) peak = { redraw: cur.redraw, universe: cur.universe, deaths: 0, wins: {} };
+    const top = peak;
+    peak = { ...top, deaths: Math.max(top.deaths, cur.deaths), wins: { ...top.wins } };
+    for (const [id, v] of Object.entries(cur.wins)) peak.wins[id] = Math.max(Number(v) || 0, top.wins[id] || 0);
     if (!before) return [];
     if (before.redraw !== cur.redraw || before.universe !== cur.universe || mtime - before.mtime > MAX_GAP_MS) return [];
-    const perWin = 1 + Math.max(0, Number((state.fundamentals || {}).extraVictoriesPerWin) || 0);
+    const asked = new Map();
+    const ask = (id) => {
+      if (!asked.has(id)) { let r = null; try { r = predict(before.state, id); } catch { /* no prediction */ } asked.set(id, r); }
+      return asked.get(id);
+    };
     const added = [];
     const add = (id, result, n) => {
-      let p = null, unknown = [];
-      try { const r = predict(before.state, id); if (r) { p = r.winRate; unknown = r.unknown || []; } } catch { /* no prediction */ }
+      const r = ask(id);
+      const p = r ? r.winRate : null, unknown = (r && r.unknown) || [];
       const entry = { t: now, universe: cur.universe, redraw: cur.redraw, id, result, n, p };
       if (unknown.length) entry.unknown = unknown;
       log.push(entry);
@@ -55,11 +63,12 @@ function createFightTracker({ file, predict }) {
     };
     const won = [];
     for (const [id, v] of Object.entries(cur.wins)) {
-      const dv = (Number(v) || 0) - (Number(before.wins[id]) || 0);
-      if (dv > 0) won.push([id, Math.max(1, Math.round(dv / perWin))]);
+      const dv = (Number(v) || 0) - (top.wins[id] || 0);
+      if (dv > 0) won.push([id, Math.max(1, Math.round(dv / ((ask(id) || {}).perWin || 1)))]);
     }
-    const dDeaths = cur.deaths - before.deaths;
-    if (dDeaths > 0 && cur.enemy && !won.some(([id]) => id === cur.enemy)) add(cur.enemy, 'loss', dDeaths);
+    const dDeaths = cur.deaths - top.deaths;
+    const own = before.enemy === cur.enemy && won.every(([id]) => id === cur.enemy);
+    if (dDeaths > 0 && cur.enemy && (own || !won.some(([id]) => id === cur.enemy))) add(cur.enemy, 'loss', dDeaths);
     for (const [id, n] of won) add(id, 'win', n);
     if (added.length) {
       if (log.length > MAX_ENTRIES) log = log.slice(-MAX_ENTRIES);

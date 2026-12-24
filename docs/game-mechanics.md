@@ -195,7 +195,13 @@ value = base ^ (1 + RewardExponent)                  (the exponent only applies 
 
 - `src/fights.js` watches the save every 3 seconds.
 - Each loss (from `redrawDeaths`) and each win (from `sketchRunVictories`) is logged to
-  `fight-log.json` with the win chance the simulator gave beforehand.
+  `fight-log-2.json` with the win chance the simulator gave beforehand.
+- One win adds 1 victory + overkill (`floor(damage past 0 × overkillMultiplier ÷ enemy max HP)`) +
+  Victory Lap (1 + `extraVictoriesPerWin`, only while it is on), up to the sketch's max victories.
+- Under Auto Challenge the next fight starts with the HP and debuffs left from the win
+  (`challengeSketch(id, true)`). A death gives a fresh start. The logged odds follow this
+  (`series` in `src/combat.js`); the Fight plan's odds are for a fresh start.
+- Erased sketches are predicted at their erased HP.
 - The Plan tab's **Prediction check** compares the predictions with what happened and flags any
   sketch where the two disagree.
 - If a sketch is flagged, the simulator is missing a rule for that sketch's stats. That is the

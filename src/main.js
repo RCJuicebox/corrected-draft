@@ -183,7 +183,7 @@ function watchFights() {
   if (!strategyData) return;
   if (!fightTracker) {
     fightTracker = createFightTracker({
-      file: path.join(app.getPath('userData'), 'fight-log.json'),
+      file: path.join(app.getPath('userData'), 'fight-log-2.json'),
       predict: (state, id) => predictWin(state, strategyData, id),
     });
   }
