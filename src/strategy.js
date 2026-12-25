@@ -3552,6 +3552,16 @@ function nonBattleLog(ctx, c) {
   }
   return c.index >= 6 ? -Infinity : Infinity;
 }
+// Whether a currency's last-run total came from its battles: a scaling generator pays a share of the
+// battle earnings each second, so without a sketch paying the currency it makes nothing. (The last
+// real run's totals came out at battles × generator for every such currency, to within a tenth or so
+// of a power of ten; planning as if Acrylic came in on its own left its sketches out of the
+// guarantees.) genLog counts half a run of the generator, a whole one is about twice that.
+function madeInBattle(ctx, c) {
+  const last = runShares.last && runShares.last.cur[c.currency];
+  if (!last || !(num(last.genLog) > 0) || !Number.isFinite(last.earnedLog) || !Number.isFinite(last.battleLog)) return false;
+  return last.earnedLog - last.battleLog <= Math.log10(1 + 2 * (Math.pow(10, last.genLog) - 1)) + 0.15;
+}
 function conceptList(ctx) {
   const perks = new Set(ctx.mv.firstClearPerkIds || []);
   const c0 = (ctx.universe && ctx.universe.constraints) || {};
@@ -3680,13 +3690,15 @@ function conceptGenLog(ctx, cur) {
 }
 // Next run's milestones from a set of guaranteed sketches (they are the sure spawns), with what
 // the run earns without battles (Synthesizer and generators, this run's as the guess).
-function conceptPlanQe(ctx, ids, boosted = new Set()) {
+// `partial`: also count the share of the way to the next milestone, at half. Several sketches can be
+// needed for one (Acrylic Milestone 4), and none of them reaches it alone.
+function conceptPlanQe(ctx, ids, boosted = new Set(), partial = false) {
   const bLog = Math.log10(1 + (Number(ctx.fund.rewardBoosterEffect) || 50) / 100);
   let qe = 0;
   const per = {};
   for (const c of conceptList(ctx)) {
-    const other = nonBattleLog(ctx, c);
-    if (other === Infinity) { per[c.currency] = { level: 0, qe: 0, total: Infinity }; continue; }
+    const other = madeInBattle(ctx, c) ? -Infinity : nonBattleLog(ctx, c);
+    if (other === Infinity) { per[c.currency] = { level: 0, qe: 0, total: Infinity, part: 0 }; continue; }
     // The generator's share as the last real run had it, not as this one stands (it is bought in
     // the run and grows with it, which would move next run's picks from reading to reading).
     const gen = num(((runShares.last && runShares.last.cur[c.currency]) || {}).genLog);
@@ -3698,8 +3710,10 @@ function conceptPlanQe(ctx, ids, boosted = new Set()) {
     }
     const total = addLog(other, pay > -Infinity ? pay + gen : pay);
     const r = conceptQe(ctx, total);
-    per[c.currency] = { ...r, total };
-    qe += r.qe;
+    const next = ctx.thresholds[r.level];
+    const part = partial && next !== undefined && total > -Infinity ? CONCEPT_PARTIAL * conceptStepLog(r.level + 1) * Math.min(1, Math.pow(10, total - next)) : 0;
+    per[c.currency] = { ...r, total, part };
+    qe += r.qe + part;
   }
   return { qe, per };
 }
@@ -3923,7 +3937,9 @@ function beatEveryRun(ctx) {
 }
 function beatEveryRunItems(ctx) {
   const u = ctx.universe;
-  if (!u || ctx.mv.currentUniverseArtistDefeated) return [];
+  if (!u) return [];
+  // Runs go on after the Artist is beaten, for QE: Concept milestones come first then.
+  const done = Boolean(ctx.mv.currentUniverseArtistDefeated);
   const { rows, payable, weights: W, measuring } = beatCandidates(ctx);
   const items = [];
   const sel = ctx.state.guaranteedSketchSelections || {};
@@ -3931,7 +3947,7 @@ function beatEveryRunItems(ctx) {
   const paragonSlots = Math.max(1, num(ctx.fund.paragonSlots) || 3);
   // 1. Guaranteed slots, per rarity, for the next Redraw. Only sketches the game lets you pick.
   // Not guessed from stat shares (they overrate Armor early in a run): they wait for the sims.
-  if (!W && measuring) {
+  if (!W && measuring && !done) {
     items.push({ kind: 'meter', text: 'Guaranteed Roughs and Frames: working them out',
       sub: `Simulating each sketch against the Artist (${measuring} left, about a second a reading). They apply from your next Redraw, so nothing is lost by waiting.` });
   }
@@ -3939,7 +3955,7 @@ function beatEveryRunItems(ctx) {
   const guaranteePlan = [];
   // When the Artist is out of reach this run, the slots go first to what adds the most Concept
   // milestones (QE), picked one at a time on top of each other; the rest by Artist value.
-  const cm = conceptMode(ctx);
+  const cm = done ? { done: true } : conceptMode(ctx);
   const conceptPicks = { rough: [], framed: [] };
   const conceptWhy = new Map();
   const isSel = (r) => (Array.isArray(sel[r.rarity]) ? sel[r.rarity] : []).includes(r.id);
@@ -3956,6 +3972,8 @@ function beatEveryRunItems(ctx) {
     if (!soonMemo.has(r.id)) soonMemo.set(r.id, estimateFight(half, ctx.info.get(r.id), ctx.universe, ctx.ta).winRate >= (isSel(r) ? KEEP_CHANCE : BEATABLE));
     return soonMemo.get(r.id);
   };
+  const planQe = (ids, boosted) => conceptPlanQe(ctx, ids, boosted, done);
+  const least = done ? CONCEPT_PARTIAL * 3 * USEFUL_SHARE : 1e-9; // done: 1% of the way to a ×1000 step
   if (cm) {
     const room = { rough: num(ctx.fund.roughSketches), framed: num(ctx.fund.framedSketches) };
     const cands = rows.filter((r) => (r.rarity === 'rough' || r.rarity === 'framed') && rollable(ctx, r.rarity) && okChance(r)
@@ -3967,14 +3985,14 @@ function beatEveryRunItems(ctx) {
     const toughness = (id) => { const s = (ctx.info.get(id) || {}).stats || {}; return lg(s.maxHp) + lg(s.attack); };
     const better = (x, y) => (isSel(x) !== isSel(y) ? isSel(x) : toughness(x.id) < toughness(y.id));
     const set = [];
-    let now = conceptPlanQe(ctx, set);
+    let now = planQe(set);
     const grow = (from) => {
       for (;;) {
         let top = null;
         for (const r of from) {
           if (set.includes(r.id) || conceptPicks[r.rarity].length >= room[r.rarity]) continue;
-          const t = conceptPlanQe(ctx, [...set, r.id]);
-          if (t.qe > now.qe + 1e-9 && (!top || t.qe > top.t.qe + 1e-9 || (Math.abs(t.qe - top.t.qe) <= 1e-9 && better(r, top.r)))) top = { r, t };
+          const t = planQe([...set, r.id]);
+          if (t.qe > now.qe + least && (!top || t.qe > top.t.qe + 1e-9 || (Math.abs(t.qe - top.t.qe) <= 1e-9 && better(r, top.r)))) top = { r, t };
         }
         if (!top) break;
         conceptPicks[top.r.rarity].push(top.r);
@@ -3982,29 +4000,36 @@ function beatEveryRunItems(ctx) {
         now = top.t;
       }
     };
-    const clear = () => { set.length = 0; conceptPicks.rough = []; conceptPicks.framed = []; now = conceptPlanQe(ctx, set); };
+    const clear = () => { set.length = 0; conceptPicks.rough = []; conceptPicks.framed = []; now = planQe(set); };
     const easy = cands.filter((r) => soon.has(r.id));
     // The set you have now stays as long as nothing reaches a milestone more.
     grow(easy); grow(cands);
     const bestQe = now.qe;
     clear();
     grow(easy.filter(isSel));
-    if (now.qe < bestQe - 1e-9) { clear(); grow(easy); grow(cands); }
+    if (now.qe < bestQe - (done ? 0.1 : 1e-9)) { clear(); grow(easy); grow(cands); }
     // Drop picks the later ones made needless, then say what each one is for.
     for (const id of set.slice()) {
-      const without = conceptPlanQe(ctx, set.filter((x) => x !== id));
-      if (without.qe < now.qe - 1e-9) continue;
+      const without = planQe(set.filter((x) => x !== id));
+      if (without.qe < now.qe - least) continue;
       set.splice(set.indexOf(id), 1);
       for (const k of ['rough', 'framed']) conceptPicks[k] = conceptPicks[k].filter((r) => r.id !== id);
     }
-    now = conceptPlanQe(ctx, set);
+    now = planQe(set);
     for (const id of set) {
-      const without = conceptPlanQe(ctx, set.filter((x) => x !== id));
+      const without = planQe(set.filter((x) => x !== id));
       conceptWhy.set(id, Object.entries(now.per).filter(([cur, p]) => p.level > without.per[cur].level).map(([cur, p]) => `${cur} M${p.level}`));
+      if (!conceptWhy.get(id).length) {
+        const [cur, p] = Object.entries(now.per).map(([k, v]) => [k, v, v.part - without.per[k].part]).sort((x, y) => y[2] - x[2])[0];
+        conceptWhy.set(id, [`toward ${cur} M${p.level + 1}`]);
+      }
     }
     ctx.conceptPlan = { ids: set, qe: now, mode: cm };
   }
-  if (cm) {
+  if (done) {
+    items.push({ kind: 'note', text: 'You have beaten the Artist here, so these picks are for max QE',
+      sub: `Slots go first to the sketches that reach the most Concept milestones by about halfway through a run (each step from M2 is ×1000 QE or more, and every Redraw starts most of them over from M0). The rest go to stats, to beat more sketches: each new Glossary entry raises QE too.` });
+  } else if (cm) {
     const reach = cm.retry ? `${multText(cm.retry)} of ${cm.label} (ATK ${fmt(cm.at.atk)}, HP ${fmt(cm.at.hp)}) for about ${oddsText(cm.retry.winRate)} a try` : `far more than ${cm.label}`;
     items.push({ kind: 'note', text: `This run is for QE: the Artist needs more than ${cm.label === 'this run' ? 'this run has' : cm.label}`,
       sub: `Beating it takes ${reach}, which comes from QE skills. So guarantees, boosters and the kill plan go first for Concept milestones (each step from M2 is ×1000 QE, and every Redraw starts them over from M0), then for the Artist.` });
@@ -4025,7 +4050,7 @@ function beatEveryRunItems(ctx) {
     };
     // Said only when it changed the picks: a late sketch that would have made the cut on full worth.
     const byFull = pool.slice().sort((a, b) => (b.value + (W && isSel(b) ? SWAP_GAIN : 0)) - (a.value + (W && isSel(a) ? SWAP_GAIN : 0)));
-    const lateCut = byFull.slice(0, slots).filter(late);
+    const lateCut = !W && measuring ? [] : byFull.slice(0, slots).filter(late);
     const picks = [...conceptPicks[rar]];
     let used = picks.length;
     const chosen = new Set([...chosenAll, ...picks.map((p) => p.id)]);
@@ -4055,7 +4080,7 @@ function beatEveryRunItems(ctx) {
     const drop = cur.filter((id) => !want.has(id)).map((id) => sketchName(ctx, id));
     items.push({ kind: add.length ? 'do' : 'ok',
       text: add.length ? `Guaranteed ${label} (${slots}): add ${add.map((p) => p.name).join(', ')}` : `Guaranteed ${label} (${slots}): already right`,
-      sub: `${drop.length ? `Drop ${drop.join(', ')}. ` : ''}The ${slots}: ${[...picks.map((p) => (conceptWhy.has(p.id) ? `${p.name} (for QE: ${conceptWhy.get(p.id).join(', ')})` : pickText(p))), ...kept.map((id) => `${sketchName(ctx, id)} (keep: nothing better you can guarantee)`)].join('; ')}. ${conceptPicks[rar].length ? 'The QE picks count a full run of their wins, together. ' : ''}${conceptPicks[rar].some((p) => wrongIds.has(p.id)) ? `${conceptPicks[rar].filter((p) => wrongIds.has(p.id)).map((p) => p.name).join(' and ')} ${conceptPicks[rar].filter((p) => wrongIds.has(p.id)).length > 1 ? 'pay' : 'pays'} that only with your reward presets in the order Brushes › Presets shows (see Do now). ` : ''}${weightsNote(W, measuring)}${lateCut.length ? ` ${lateCut.map((r) => r.name).join(' and ')} ${lateCut.length > 1 ? 'count' : 'counts'} half: you can't beat ${lateCut.length > 1 ? 'them' : 'it'} at half your best run's ATK and HP, so ${lateCut.length > 1 ? 'they fall' : 'it falls'} only at the end of a run, with little run left for the rewards to help other kills.` : ''} Once set, these stay: a change is only suggested for another milestone${W ? ` or ${Math.round(SWAP_GAIN * 100)}+ points` : ''}. Only sketches beaten in this universe can be guaranteed; the picks apply from your next Redraw.` });
+      sub: `${drop.length ? `Drop ${drop.join(', ')}. ` : ''}The ${slots}: ${[...picks.map((p) => (conceptWhy.has(p.id) ? `${p.name} (for QE: ${conceptWhy.get(p.id).join(', ')})` : pickText(p))), ...kept.map((id) => `${sketchName(ctx, id)} (${done && !W && measuring ? 'keep for now' : 'keep: nothing better you can guarantee'})`)].join('; ')}. ${conceptPicks[rar].length ? 'The QE picks count a full run of their wins, together. ' : ''}${conceptPicks[rar].some((p) => wrongIds.has(p.id)) ? `${conceptPicks[rar].filter((p) => wrongIds.has(p.id)).map((p) => p.name).join(' and ')} ${conceptPicks[rar].filter((p) => wrongIds.has(p.id)).length > 1 ? 'pay' : 'pays'} that only with your reward presets in the order Brushes › Presets shows (see Do now). ` : ''}${done ? (!W && measuring ? `The others stay as they are while ${measuring} sketches are measured (a few minutes).` : W ? 'The others are ranked by how much their stats help a hard fight (measured against the Artist).' : 'The others are ranked by ATK, HP and Armor.') : weightsNote(W, measuring)}${lateCut.length ? ` ${lateCut.map((r) => r.name).join(' and ')} ${lateCut.length > 1 ? 'count' : 'counts'} half: you can't beat ${lateCut.length > 1 ? 'them' : 'it'} at half your best run's ATK and HP, so ${lateCut.length > 1 ? 'they fall' : 'it falls'} only at the end of a run, with little run left for the rewards to help other kills.` : ''} Once set, these stay: a change is only suggested for another milestone${W ? ` or ${Math.round(SWAP_GAIN * 100)}+ points` : ''}. Only sketches beaten in this universe can be guaranteed; the picks apply from your next Redraw.` });
   }
   const ceiling = runCeilingItem(ctx);
   if (ceiling) items.push(ceiling);
@@ -4065,6 +4090,22 @@ function beatEveryRunItems(ctx) {
   if (fresh.length) {
     items.push({ kind: 'tip', text: `Beat once to make guaranteeable: ${fresh.map((r) => r.name).join(', ')}`,
       sub: `You can only guarantee sketches already beaten in this universe. When one of these spawns, give it a first win (the kill plan counts new Glossary entries): ${fresh.map(rowText).join('; ')}.` });
+  }
+  // For QE: ones you can beat but not guarantee yet that pay more of a scarce currency than anything
+  // you can guarantee (Mega Pan's Acrylic).
+  if (done) {
+    const able = rows.filter((r) => (r.rarity === 'rough' || r.rarity === 'framed') && rollable(ctx, r.rarity) && okChance(r) && !PARAGON_CHAIN.includes(r.id));
+    const pays = new Map();
+    for (const c of conceptList(ctx).filter((x) => x.index >= 6)) {
+      const payOf = (r) => conceptRunLog(ctx, ctx.info.get(r.id), c.currency, 0, true);
+      const top = able.filter((r) => guaranteeable(ctx, r.id, new Set())).reduce((m, r) => Math.max(m, payOf(r)), -Infinity);
+      for (const r of able) if (!guaranteeable(ctx, r.id, new Set()) && payOf(r) > top) pays.set(r.id, [...(pays.get(r.id) || []), c.currency]);
+    }
+    if (pays.size) {
+      const names = [...pays].map(([id, curs]) => `${sketchName(ctx, id)} (${curs.join(', ')})`);
+      items.push({ kind: 'tip', text: `Beat once for better QE guarantees: ${names.join(', ')}`,
+        sub: 'Each pays more of that currency than any sketch you can guarantee now, and you can beat it at your best run\'s stats. One win here puts it in your Glossary; then you can guarantee it.' });
+    }
   }
   for (const r of para) {
     const st = skillState(ctx, 'archive-paragon-guarantee');
@@ -4085,7 +4126,7 @@ function beatEveryRunItems(ctx) {
     const boostQe = (set, id) => {
       if (!ctx.conceptPlan) return 0;
       const ids = [...set];
-      return conceptPlanQe(ctx, ids, new Set([id])).qe - conceptPlanQe(ctx, ids).qe;
+      return planQe(ids, new Set([id])).qe - planQe(ids).qe;
     };
     const worth = (set, r) => r.statValue + boostQe(set, r.id) * CONCEPT_PTS;
     const pickFrom = (set) => rows.filter((r) => set.has(r.id) && ok(r) && worth(set, r) > 0 && r.chance >= BEATABLE).sort((x, y) => worth(set, y) - worth(set, x)).slice(0, uses);
@@ -4097,7 +4138,7 @@ function beatEveryRunItems(ctx) {
       const right = picks.every((p) => now.includes(p.id));
       const changes = next.length && next.map((p) => p.id).join() !== picks.map((p) => p.id).join();
       items.push({ kind: right ? 'ok' : 'do', text: `Reward Boosters, every run: ${picks.map((p) => p.name).join(' and ')}`,
-        sub: `+${pct}% on their rewards. Boost them at the start of the run, before their first win: only wins after it count. They are your guaranteed sketches worth the most against the Artist: ${picks.map(rowText).join('; ')}. This run: ${picks.map((p) => `${p.name} ${state(p)}`).join(', ')}${now.filter((id) => !picks.some((p) => p.id === id)).length ? `; also used on ${now.filter((id) => !picks.some((p) => p.id === id)).map((id) => sketchName(ctx, id)).join(', ')}` : ''}.${changes ? ` With the guarantees above, from next run: ${next.map((p) => p.name).join(' and ')}.` : ''}` });
+        sub: `+${pct}% on their rewards. Boost them at the start of the run, before their first win: only wins after it count. They are your guaranteed sketches worth the most ${done ? 'for QE, then for stats' : 'against the Artist'}: ${picks.map(rowText).join('; ')}. This run: ${picks.map((p) => `${p.name} ${state(p)}`).join(', ')}${now.filter((id) => !picks.some((p) => p.id === id)).length ? `; also used on ${now.filter((id) => !picks.some((p) => p.id === id)).map((id) => sketchName(ctx, id)).join(', ')}` : ''}.${changes ? ` With the guarantees above, from next run: ${next.map((p) => p.name).join(' and ')}.` : ''}` });
     } else if (next.length) {
       items.push({ kind: 'tip', text: `Reward Boosters, from next run: ${next.map((p) => p.name).join(' and ')}`,
         sub: `+${pct}% on their rewards; boost them before their first win. Nothing guaranteed this run is worth a boost.` });

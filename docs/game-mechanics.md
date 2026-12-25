@@ -159,6 +159,8 @@ value = base ^ (1 + RewardExponent)                  (the exponent only applies 
   every victory by `10^(0.01 × log10(base))`. On a large base, such as Mega Pan's 9e6 Acrylic,
   that is about ×1.19 a level.
 - Generators:
+  - A scaling generator's source is `totalBattleEarnedCurrencies`: without battle earnings in a
+    currency it makes nothing. A full run's total is close to battles × generator.
   - The Acrylic generator tool costs 1e16 Marker.
   - Each second, it makes 0.01% of the Acrylic you have won in battle this Redraw.
   - `data/sketches.json` → `tools` lists every tool, with its cost and unlock key.
