@@ -4007,6 +4007,8 @@ function beatEveryRunItems(ctx) {
     const bestQe = now.qe;
     clear();
     grow(easy.filter(isSel));
+    // One that falls short is topped up first, so a single missing sketch is a single swap.
+    if (now.qe < bestQe - (done ? 0.1 : 1e-9)) { grow(easy); grow(cands); }
     if (now.qe < bestQe - (done ? 0.1 : 1e-9)) { clear(); grow(easy); grow(cands); }
     // Drop picks the later ones made needless, then say what each one is for.
     for (const id of set.slice()) {
