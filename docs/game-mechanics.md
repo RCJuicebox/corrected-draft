@@ -181,6 +181,18 @@ value = base ^ (1 + RewardExponent)                  (the exponent only applies 
 - Attack speed works the other way. It is divided by these multipliers, with a floor of 50 ms
   before the speed cap and `speedCap` (default 500) after.
 
+## Creative Pivot (`useSketchSwapper`)
+
+- Each Redraw rolls up to 2 replacements per rarity (Rough to Masterpiece) into
+  `preSelectedPivotSketches`, before the tool is bought. They exclude sketches already in the
+  Gallery, banished ones and retired ones.
+- A swap takes the first replacement still valid for that rarity and rolls at random only when none
+  is left. Which sketch you swap out does not matter beyond its rarity.
+- Uses per Redraw: 1 + `fundamentals.swapperUses`. Not allowed on a sketch with a win, a
+  guaranteed, bonus or already swapped one, or a Paragon. Masterpieces need `masterpieceSwapper`;
+  Scraps need a universe with `creativePivotHigherRarityChance` or a lowered `scrapRarityChance`.
+- `creativePivotHigherRarityChance` 1 takes the next rarity's replacement instead.
+
 ## Universe-specific rules
 
 - **mv-medium-2, `removeZeroVictorySketchOnFirstVictory`.**

@@ -4,7 +4,7 @@ const path = require('path');
 const { loadData } = require('./refs');
 const { analyze, codeAlerts, featAlerts, predictWin, killPlanInputs, lg, getArtistCache, setArtistCache, getRunShares, setRunShares } = require('./strategy');
 const { createFightTracker } = require('./fights');
-const { redrawList, firstWinRemovals } = require('./redraw');
+const { redrawList, firstWinRemovals, pivotPlan } = require('./redraw');
 const { killPlan } = require('./killplan');
 const { autoUpdater } = require('electron-updater');
 
@@ -266,7 +266,7 @@ ipcMain.handle('redraw', () => {
     // First-win removals and the kill plan are on the Beat tab; here only whether there is one, for its link.
     let killPlan = false;
     try { const rm = removalsFor(state); killPlan = Boolean(rm && rm.plan); } catch { /* no link this time */ }
-    return { ok: true, ...redrawList(state, strategyData.sketchInfo), killPlan, saveAgeMs, readAt: Date.now() };
+    return { ok: true, ...redrawList(state, strategyData.sketchInfo), pivot: pivotPlan(state, strategyData), killPlan, saveAgeMs, readAt: Date.now() };
   } catch (err) {
     return { ok: false, retry: true, error: `Could not read the save: ${err.message}` };
   }

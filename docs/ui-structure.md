@@ -27,7 +27,7 @@ names its page in `tab`. The order of the `run(...)` calls there is the order on
 | Plan › Run | How to set up and play each run | *Every run*, Kill plan (`killPlan` from the main process), *Concept Milestones* |
 | Plan › Fights | What to fight and how far to trust the odds | *Fight plan*, *Prediction check* |
 | Plan › Grow | What to spend on between runs | *Grow between runs*, *Skills to buy (Quintessence)*, *Shop auto-buy*, *Principles* |
-| Plan › Redraw | When to Redraw, what this Redraw rolled | *When to Redraw*, then this Redraw's sketches (`api.redraw()`, polled every 2 s while open) |
+| Plan › Redraw | When to Redraw, what this Redraw rolled | *When to Redraw*, then what Creative Pivot swaps to and this Redraw's sketches (`api.redraw()`, polled every 2 s while open) |
 | Progress › Universe | What is done and what is left; what comes after | *Clear checklist*, *Multiverse* (medals, tier gates, next universes, codes for later, universes to hold off on), *Your universe records*, *Skills kept from …* |
 | Progress › Feats | Side goals | *Feats you can do now*, *Close to a feat*, *Gallery feats*, *Medal enhancing*, *Other feats* |
 | Brushes › Advice | Brush swaps | reset / softcap goal bar, *QE plan…*, *Pending brush*, *Brush tier chances*, *Brush to wear* |

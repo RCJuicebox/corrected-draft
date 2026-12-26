@@ -141,4 +141,54 @@ function firstWinRemovals(state, data, chances = {}) {
   };
 }
 
-module.exports = { redrawList, firstWinRemovals, removedBy };
+// ---------- Creative Pivot ----------
+// The game picks the replacements when it Redraws, before the tool is even bought: up to two per
+// rarity, in preSelectedPivotSketches. A swap takes the first one still valid (not in the Gallery,
+// banished or retired) and only rolls at random when none is left (useSketchSwapper in its code).
+// Universes with creativePivotHigherRarityChance take the next rarity's pick instead.
+const PIVOT_ORDER = ['scrap', 'rough', 'framed', 'opus', 'masterpiece'];
+
+// What Creative Pivot would swap to now, one row per rarity it works on. Null when the save has no
+// picks and the tool isn't unlocked.
+function pivotPlan(state, data) {
+  const picks = state.preSelectedPivotSketches || {};
+  const unlocked = Boolean(state.sketchSwapperUnlocked);
+  if (!unlocked && !Object.values(picks).some((x) => Array.isArray(x) && x.length)) return null;
+  const mv = state.multiverse || {};
+  const universe = (data.universes || []).find((u) => u.id === mv.currentUniverseId);
+  const cons = (universe && universe.constraints) || {};
+  const fund = state.fundamentals || {};
+  const info = new Map((data.sketchInfo || []).map((s) => [s.id, s]));
+  const glossary = asSet(state.glossaryUnlocks);
+  const inGallery = asSet(state.availableSketches);
+  const gone = new Set([...asSet(state.redrawBanishedSketchIds), ...(cons.retireMaxedSketches ? asSet(mv.retiredSketchIds) : [])]);
+  const swapped = asSet(state.swappedSketchIds);
+  const kept = new Set([...asSet(state.guaranteedSketchIds), ...asSet(state.bonusSketchIds), ...swapped, ...PARAGONS]);
+  const wins = state.sketchVictories || state.sketchRunVictories || {};
+  const upChance = Number(cons.creativePivotHigherRarityChance) || 0;
+  const usesLeft = Math.max(0, 1 + (Number(fund.swapperUses) || 0) - swapped.size);
+  const off = new Set(cons.disabledRarities || []);
+
+  const works = PIVOT_ORDER.filter((r) => !off.has(r)
+    && (r !== 'scrap' || upChance > 0 || (cons.scrapRarityChance ?? 100) < 100)
+    && (r !== 'masterpiece' || fund.masterpieceSwapper));
+  const valid = (r) => (picks[r] || []).filter((id) => info.has(id) && !inGallery.has(id) && !gone.has(id));
+  const left = (r) => (data.sketchInfo || []).some((s) => s.rarity === r && !PARAGONS.has(s.id) && !inGallery.has(s.id) && !gone.has(s.id));
+  const rows = works.map((from) => {
+    const next = PIVOT_ORDER[PIVOT_ORDER.indexOf(from) + 1];
+    const to = upChance >= 1 && next && !off.has(next) && left(next) ? next : from;
+    const order = (data.sketchInfo || []).filter((s) => s.rarity === to && !PARAGONS.has(s.id)).map((s) => s.id);
+    return {
+      from, to,
+      swappable: [...inGallery].filter((id) => info.has(id) && info.get(id).rarity === from && !kept.has(id) && !((wins[id] || 0) > 0)).length,
+      available: left(to),
+      picks: valid(to).map((id) => ({
+        id, name: info.get(id).name, place: order.indexOf(id) + 1 || null, isNew: !glossary.has(id),
+        gains: (info.get(id).statRewards || []).map((g) => ({ stat: g.stat, amount: g.amount })),
+      })),
+    };
+  });
+  return { unlocked, usesLeft, upChance, rows };
+}
+
+module.exports = { redrawList, firstWinRemovals, removedBy, pivotPlan };

@@ -1274,6 +1274,46 @@ function statChip(n, label, hot) {
   return c;
 }
 
+// What Creative Pivot swaps to this Redraw (redraw.js pivotPlan). The game has already picked it,
+// so it shows before the tool is bought too.
+function pivotGroup(p) {
+  const rarityName = (r) => RARITY_NAME[r] || 'Scrap';
+  const aRarity = (r) => `${r === 'opus' ? 'an' : 'a'} ${rarityName(r)}`;
+  const uses = `${p.usesLeft} ${p.usesLeft === 1 ? 'use' : 'uses'} left`;
+  const details = group('redraw:Creative Pivot', 'Creative Pivot', { pills: [pill(p.usesLeft ? uses : 'Used up', p.usesLeft ? 'info' : '')] });
+  const list = el('div', 'items');
+  details.append(list);
+  if (!p.usesLeft) {
+    list.append(el('div', 'sketch-row none', 'No uses left this Redraw'));
+    return details;
+  }
+  list.append(el('div', 'meta-line', `${p.unlocked ? '' : 'Not bought yet this Redraw. '}Whichever sketch you swap out, you get the one below for its rarity. It can't have a win, be guaranteed or be a bonus sketch.`));
+  for (const x of p.rows) {
+    const shown = x.picks.slice(0, p.usesLeft);
+    const from = x.from === x.to ? `Swap out ${aRarity(x.from)}` : `Swap out ${aRarity(x.from)}, get ${aRarity(x.to)}`;
+    const none = x.swappable ? '' : ' (none here can be swapped)';
+    if (!shown.length) {
+      const row = el('div', 'sketch-row');
+      row.append(el('span', 'rank', ''), el('span', `rar-dot r-${x.to}`), el('span', 'sk-name', x.available ? `Random ${rarityName(x.to)}` : 'Nothing left to swap to'));
+      row.lastChild.append(el('span', 'sk-sub', `${from}${none}`));
+      list.append(row);
+    }
+    shown.forEach((s, i) => {
+      const row = el('div', `sketch-row${s.isNew ? ' new' : ''}`);
+      const name = el('span', 'sk-name', s.name);
+      name.append(el('span', 'sk-sub', `${i ? `${rarityName(x.from)}, next swap` : from}${none}`));
+      if (s.gains.length) name.append(el('span', 'sk-sub', gainText(s.gains)));
+      if (i === shown.length - 1 && p.usesLeft > shown.length) name.append(el('span', 'sk-sub', 'Swaps after this are random'));
+      const tags = el('span', 'tags');
+      if (s.isNew) tags.append(pill('New', 'accent'));
+      row.append(el('span', 'rank', s.place ? `#${s.place}` : ''), el('span', `rar-dot r-${x.to}`), name, tags);
+      list.append(row);
+    });
+  }
+  if (p.upChance > 0 && p.upChance < 1) list.append(el('p', 'foot-note', `${Math.round(p.upChance * 100)}% of swaps give the next rarity instead.`));
+  return details;
+}
+
 // Plan › Redraw, under the advice on when to Redraw: what the current Redraw rolled.
 function renderRedraw(r) {
   $('rolled-empty').hidden = r.ok;
@@ -1295,7 +1335,7 @@ function renderRedraw(r) {
   }
   flashedRedraw = r.redrawCount;
 
-  const key = JSON.stringify([r.redrawCount, r.scrapCount, r.groups, r.killPlan]);
+  const key = JSON.stringify([r.redrawCount, r.scrapCount, r.groups, r.killPlan, r.pivot]);
   if (key === redrawShown) return;
   redrawShown = key;
 
@@ -1325,6 +1365,8 @@ function renderRedraw(r) {
     link.addEventListener('click', () => goTo('run', 'Kill plan'));
     body.append(link);
   }
+
+  if (r.pivot) body.append(pivotGroup(r.pivot));
 
   const unrolled = [];
   for (const g of r.groups) {
