@@ -316,6 +316,8 @@ function analyze(state, data, now = Date.now(), history = [], events = {}) {
   run('Not beatable yet', beatLater, { tab: 'goal', collapsed: true });
   // Progress › Universe, continued: universes cleared before.
   run('Your universe records', universeRecords, { tab: 'universe' });
+  // Right above the skills kept from each universe: the ranks to buy next, cheapest first.
+  run('Next kept skill ranks', nextKeptRanks, { tab: 'universe' });
   // Cleared universes still to finish first, open; complete ones (every skill at max rank) last, collapsed.
   const cleared = clearedUniverses(ctx).map((u) => ({ u, complete: skillsComplete(ctx, u.preservedSkills) }));
   for (const { u, complete } of [...cleared.filter((x) => !x.complete), ...cleared.filter((x) => x.complete)]) {
@@ -2403,6 +2405,33 @@ function universeRecords(ctx) {
 function clearedUniverses(ctx) {
   const done = new Set(ctx.mv.completedUniverseIds || []);
   return ctx.universes.filter((u) => done.has(u.id) && (!ctx.universe || u.id !== ctx.universe.id) && (u.preservedSkills || []).length);
+}
+
+// The cheapest ranks still to buy among the skills this universe and the cleared ones keep, and how
+// far your QE is from each. A skill two universes keep is listed once.
+const NEXT_RANKS_SHOWN = 5;
+function nextKeptRanks(ctx) {
+  const from = new Map(); // skill id -> labels of the universes that keep it
+  for (const u of [...(ctx.universe ? [ctx.universe] : []), ...clearedUniverses(ctx)]) {
+    for (const id of u.preservedSkills || []) from.set(id, [...(from.get(id) || []), universeLabel(u)]);
+  }
+  const rows = keptSkillRows(ctx, [...from.keys()]).filter((r) => r.st && !r.st.maxed).sort((a, b) => a.st.costLog - b.st.costLog);
+  if (!rows.length) return [];
+  const bank = ctx.quintessenceLog;
+  const after = addLog(bank, ctx.pendingLog);
+  return [{ kind: 'note', text: `You have ${fmtLog(bank)} QE${ctx.pendingLog > -Infinity ? `, ${fmtLog(after)} after a Redraw` : ''}`,
+    sub: `${rows.length} kept skill${rows.length > 1 ? 's have' : ' has'} ranks left to buy${rows.length > NEXT_RANKS_SHOWN ? `; the ${NEXT_RANKS_SHOWN} cheapest are below` : ''}. Bars are on a log scale, with pending QE counted.` },
+  ...rows.slice(0, NEXT_RANKS_SHOWN).map((r) => {
+    const cost = r.st.costLog;
+    const text = `${r.s.name} ${skillLevelText(r.level + 1, r.s.maxLevel || 0)}: ${fmtLog(cost)} QE`;
+    const keeps = `Kept from ${from.get(r.s.id).join(' and ')}.`;
+    if (r.st.locked) return { kind: 'locked', text, sub: `Locked: ${r.st.locked}. ${keeps}` };
+    if (cost <= bank) return { kind: 'do', text, sub: `Affordable now. ${keeps}`, bar: 1 };
+    if (cost <= after) return { kind: 'meter', text, sub: `Affordable after a Redraw. ${keeps}`, bar: 1 };
+    const share = Math.pow(10, after - cost);
+    const gap = share >= 0.01 ? `${Math.floor(share * 100)}% of the cost after a Redraw` : `×${fmtLog(cost - after)} short, even after a Redraw`;
+    return { kind: 'meter', text, sub: `${gap[0].toUpperCase()}${gap.slice(1)}. ${keeps}`, bar: Math.max(0, Math.min(1, after / cost)) };
+  })];
 }
 
 function clearedUniverseSkills(ctx, u) {

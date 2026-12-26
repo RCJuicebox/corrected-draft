@@ -26,7 +26,7 @@ The card is built around beating the universe you are in, in three steps: **Requ
   - **Grow**: what to spend on between runs: ATK and HP skills, Archive skills to buy with Quintessence, Shop auto-buys to switch off, and the principles behind it all.
   - **Redraw**: when to Redraw, then the sketches rolled in the current Redraw by rarity, with new ones marked (the taskbar flashes when a Redraw brings one).
 - **Progress** (Execution):
-  - **Universe**: the clear checklist, what comes next in the Multiverse (medals, which universes unlock, the next universes and what their first clear gives, which to hold off on), your records in every cleared universe, and the skills each cleared universe keeps.
+  - **Universe**: the clear checklist, what comes next in the Multiverse (medals, which universes unlock, the next universes and what their first clear gives, which to hold off on), your records in every cleared universe, the cheapest kept skill ranks still to buy (and how close your QE is), and the skills each cleared universe keeps.
   - **Feats**: Feat medals you can get right now, the ones you are close to, what each Gallery feat still needs, and medals waiting to be enhanced. When a feat becomes ready an alert appears at the bottom and the taskbar flashes.
 - **Brushes** (module):
   - **Advice**: enter your **time to reset** (minutes into each run, or a countdown you **Start**) for the swap schedule that leaves the most QE then, or switch to **Softcap goal** for the fastest path to a softcap tier. Also your pending brush and tier chances.
