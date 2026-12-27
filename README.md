@@ -29,7 +29,7 @@ The card is built around beating the universe you are in, in three steps: **Requ
   - **Universe**: the clear checklist, what comes next in the Multiverse (medals, which universes unlock, the next universes and what their first clear gives, which to hold off on), your records in every cleared universe, the cheapest kept skill ranks still to buy (and how close your QE is), and the skills each cleared universe keeps.
   - **Feats**: Feat medals you can get right now, the ones you are close to, what each Gallery feat still needs, and medals waiting to be enhanced. When a feat becomes ready an alert appears at the bottom and the taskbar flashes.
 - **Brushes** (module):
-  - **Advice**: enter your **time to reset** (minutes into each run, or a countdown you **Start**) for the swap schedule that leaves the most QE then, or switch to **Softcap goal** for the fastest path to a softcap tier. Also your pending brush and tier chances.
+  - **Advice**: enter your **time to reset** (minutes into each run, or a countdown you **Start**) for the swap schedule that leaves the most QE then, or switch to **Softcap goal** for the fastest path to a softcap tier. Each swap gives the minutes to type into that preset’s **Equip in X minutes** timer (all counted from now) and its clock times. Also your pending brush and tier chances.
   - **Presets**: one Brush preset per effect with your best brush for it, which in-game presets need changing, and which brushes are safe to recycle.
   - **Effects**: every brush effect: the best you own, what you wear, what the next brush brings, and what you are missing.
 - **Critique** (module): open Pop Critique in the game and the answers appear when a question shows up.

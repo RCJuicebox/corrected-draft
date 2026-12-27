@@ -1763,6 +1763,49 @@ function softcapGoal(ctx, tier, solve) {
   return { plan, targetLog, minutes: hi };
 }
 
+// One row per swap: "Wax Concept - Equip in 26 Minutes - 8:26 AM - 8:38 AM". The game's preset
+// timers (Advanced Brush Settings) take whole minutes, all count from the moment they are started,
+// and each preset holds one, so every row's minutes are from now and a brush that comes back later
+// gets another preset holding it when there is one. They only run while Auto is on, and closing
+// the game drops them (they are not saved).
+function swapSchedule(ctx, segments, segText, locked) {
+  const col = ctx.mv.collectibles || {};
+  const limit = Number(((ctx.universe || {}).constraints || {}).brushPresetLimit) || Infinity;
+  const presets = (col.presets || []).slice(0, limit);
+  const equipped = col.equipped || [];
+  const same = (a, b) => a.length === b.length && a.every((id) => b.includes(id));
+  const triggers = (p) => (p.battleCurrencies || []).length + (p.milestoneCurrencies || []).length;
+  const timed = new Set(); // presets whose timer an earlier row already uses
+  // Rounded to the timers' whole minutes. A stretch that rounds to nothing is left out (the one
+  // before runs on), except the last, which always gets its final minute. A plan of only a couple
+  // of minutes is too short for timers: exact times, swapped by hand.
+  const endMin = segments[segments.length - 1].toMin;
+  const byHand = endMin < 3;
+  const last = segments.length - 1;
+  const at = segments.map((s, i) => (byHand ? s.fromMin : i ? Math.max(1, Math.min(Math.round(s.fromMin), Math.ceil(endMin) - 1)) : 0));
+  const kept = segments.map((seg, i) => ({ seg, at: at[i], end: endMin })).filter((x, i) => i === last || at[i] < at[i + 1])
+    .filter((x, i, list) => !i || !same(x.seg.ids, list[i - 1].seg.ids));
+  kept.forEach((x, i) => { if (i) kept[i - 1].end = x.at; });
+  const rows = kept.map(({ seg, at: from, end }, i) => {
+    const holding = presets.map((p, k) => ({ p, k })).filter((x) => x.p && x.p.brushIds && same(x.p.brushIds, seg.ids));
+    // One you load by hand (no battle or milestone trigger) first: that is the Concept preset, not
+    // the reward preset that happens to hold the same brush.
+    const free = holding.filter((x) => !timed.has(x.k)).sort((a, b) => triggers(a.p) - triggers(b.p) || a.k - b.k)[0];
+    const pick = free || holding[0];
+    if (i && free) timed.add(free.k);
+    const when = i ? `Equip in ${byHand ? fmtSecs(from * 60) : `${from} Minute${from === 1 ? '' : 's'}`}` : same(seg.ids, equipped) ? 'Equipped Now' : 'Equip Now';
+    const t = segText(seg);
+    const where = pick ? `Preset ${pick.k + 1}${pick.p.name ? ` “${pick.p.name}”` : ''}${free ? '' : ' (its timer is used above: set this one after that swap)'} · ` : 'No preset holds this yet · ';
+    return { kind: 'step', text: `${t.text} - ${when} - ${clockAt(ctx.now, from)} - ${clockAt(ctx.now, end)}`, sub: `${where}${t.sub} · ${fmtSecs((end - from) * 60)}` };
+  });
+  if (!locked && !byHand && rows.length > 1 && (ctx.mv.firstClearPerkIds || []).includes('advanced-brush-settings')) {
+    rows.push(col.brushAutoDisabled
+      ? { kind: 'tip', text: 'Turn brush Auto on before you set the timers.', sub: 'The game won’t start a preset timer while Auto is off, and pauses any already running.' }
+      : { kind: 'note', text: 'Set all the timers now: each one counts from when you press Start.', sub: 'Right-click a preset in the game, then “Equip in X minutes”. Keep Auto on (turning it off pauses them) and the game open (closing it clears them).' });
+  }
+  return rows;
+}
+
 function qePlan(ctx) {
   const col = ctx.mv.collectibles || {};
   const all = col.brushes || [];
@@ -1823,7 +1866,7 @@ function qePlan(ctx) {
   };
   // Named by what the brushes do ("Coffee Concept", "Wax Concept + Ink Concept", "QE"); the
   // preset that holds them goes in the detail line.
-  const fxName = (k) => (k === 'qe' ? 'QE' : k.startsWith('concept:') ? `${k.slice(8)} Concept` : k.startsWith('reward:') ? `${k.slice(7)} rewards` : k);
+  const fxName = (k) => (k === 'qe' ? 'QE Gain' : k.startsWith('concept:') ? `${k.slice(8)} Concept` : k.startsWith('reward:') ? `${k.slice(7)} rewards` : k);
   const fxLabel = (fx) => Object.keys(fx || {}).filter((k) => Number(fx[k]) > 1).map(fxName).join(' + ');
   const named = (seg) => fxLabel(seg.effects) || label(seg.ids, seg.names).text;
   const relevantText = (fx) => Object.entries(fx).map(([k, v]) => effectText(k, Number(Number(v).toPrecision(4)))).join(' + ') || 'no QE effect';
@@ -1845,14 +1888,8 @@ function qePlan(ctx) {
       text: wearing ? `Right ${many} now: ${f.text}, ${until}` : `Wear your ${f.text} ${many} now, ${until}`,
       sub: `${f.sub}.${ctx.reset && ctx.reset.mode === 'now' && !h.tier ? '' : ` ${horizonText}`}` });
   }
-  // The swap schedule.
-  if (plan.segments.length > 1) {
-    for (const seg of plan.segments) {
-      const t = segText(seg);
-      items.push({ kind: 'step', text: `${clockAt(ctx.now, seg.fromMin)} – ${seg.toMin >= minutes - 1e-9 ? endWord : clockAt(ctx.now, seg.toMin)} · ${t.text}`,
-        sub: `${t.sub} · ${fmtSecs((seg.toMin - seg.fromMin) * 60)}` });
-    }
-  }
+  // The swap schedule, in the terms of the game's "Equip in X minutes" preset timers.
+  if (plan.segments.length > 1) items.push(...swapSchedule(ctx, plan.segments, segText, plan.brushesLocked));
   // What it is worth.
   const gainLog = (endLog) => (endLog > plan.pendingNowLog ? endLog + Math.log10(1 - Math.pow(10, plan.pendingNowLog - endLog)) : -Infinity);
   const planGain = gainLog(plan.planEndLog);
