@@ -1740,7 +1740,6 @@ const clockAt = (now, min) => {
   const t = at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
   return min > 18 * 60 ? `${at.toLocaleDateString([], { weekday: 'short' })} ${t}` : t;
 };
-const ratioText = (dLog) => (dLog < 0.0004 ? 'the same as' : dLog < 1 ? `×${Math.pow(10, dLog).toFixed(dLog < 0.04 ? 3 : 2)}` : `×${fmtLog(dLog)}`);
 
 // The softcap goal: the shortest time to a pending QE at the start of softcap tier `tier`, and the
 // brush plan that gets there. The plan with the most QE at a horizon is also the fastest way to a
@@ -1768,7 +1767,8 @@ function softcapGoal(ctx, tier, solve) {
 // and each preset holds one, so every row's minutes are from now and a brush that comes back later
 // gets another preset holding it when there is one. They only run while Auto is on, and closing
 // the game drops them (they are not saved).
-function swapSchedule(ctx, segments, segText, locked) {
+// The first row is what to wear now (a to-do when it isn't on). `purpose(seg)` names the Concept.
+function swapSchedule(ctx, segments, purpose) {
   const col = ctx.mv.collectibles || {};
   const limit = Number(((ctx.universe || {}).constraints || {}).brushPresetLimit) || Infinity;
   const presets = (col.presets || []).slice(0, limit);
@@ -1793,15 +1793,15 @@ function swapSchedule(ctx, segments, segText, locked) {
     const free = holding.filter((x) => !timed.has(x.k)).sort((a, b) => triggers(a.p) - triggers(b.p) || a.k - b.k)[0];
     const pick = free || holding[0];
     if (i && free) timed.add(free.k);
-    const when = i ? `Equip in ${byHand ? fmtSecs(from * 60) : `${from} Minute${from === 1 ? '' : 's'}`}` : same(seg.ids, equipped) ? 'Equipped Now' : 'Equip Now';
-    const t = segText(seg);
-    const where = pick ? `Preset ${pick.k + 1}${pick.p.name ? ` “${pick.p.name}”` : ''}${free ? '' : ' (its timer is used above: set this one after that swap)'} · ` : 'No preset holds this yet · ';
-    return { kind: 'step', text: `${t.text} - ${when} - ${clockAt(ctx.now, from)} - ${clockAt(ctx.now, end)}`, sub: `${where}${t.sub} · ${fmtSecs((end - from) * 60)}` };
+    const timer = i ? `Equip in ${byHand ? fmtSecs(from * 60) : `${from} Minute${from === 1 ? '' : 's'}`}` : same(seg.ids, equipped) ? 'Equipped Now' : 'Equip Now';
+    const where = pick ? `Preset ${pick.k + 1}${pick.p.name ? ` “${pick.p.name}”` : ''}${free ? '' : ' (timer used above: set this one after that swap)'}` : 'Not in a preset yet';
+    return { kind: i ? 'step' : same(seg.ids, equipped) ? 'ok' : 'do', mark: timer,
+      text: `${purpose(seg)} - ${timer} - ${`${clockAt(ctx.now, from)} - ${clockAt(ctx.now, end)}`.replace(/\s/g, '\u00a0')}`, sub: `${where} · ${seg.names.join(' + ')}` };
   });
-  if (!locked && !byHand && rows.length > 1 && (ctx.mv.firstClearPerkIds || []).includes('advanced-brush-settings')) {
+  if (!byHand && rows.length > 1 && (ctx.mv.firstClearPerkIds || []).includes('advanced-brush-settings')) {
     rows.push(col.brushAutoDisabled
-      ? { kind: 'tip', text: 'Turn brush Auto on before you set the timers.', sub: 'The game won’t start a preset timer while Auto is off, and pauses any already running.' }
-      : { kind: 'note', text: 'Set all the timers now: each one counts from when you press Start.', sub: 'Right-click a preset in the game, then “Equip in X minutes”. Keep Auto on (turning it off pauses them) and the game open (closing it clears them).' });
+      ? { kind: 'tip', text: 'Turn brush Auto on first: timers won’t start while it’s off.' }
+      : { kind: 'note', text: 'Set all the timers now. Keep Auto on and the game open.' });
   }
   return rows;
 }
@@ -1825,13 +1825,13 @@ function qePlan(ctx) {
     if (g.none) { items.push(noQe); return items; }
     if (g.reached) {
       items.push({ kind: 'ok', text: `You're at softcap ${nowTier}, past your goal of ${goalTier}.`,
-        sub: `Pending QE ${fmtLog(ctx.pendingLog)}; softcap ${goalTier} starts at ${fmtLog(g.targetLog)}. Redraw when you're ready, or raise the goal above.` });
+        sub: `Redraw when you're ready, or raise the goal above.` });
       return items;
     }
     if (g.unreachable) {
       const reach = g.plan ? softcapTier(g.plan.planEndLog, ctx.softcapBaseLog) : nowTier;
       items.push({ kind: 'note', text: `Softcap ${goalTier} is out of reach for now: not within two weeks.`,
-        sub: `${tierNow} (pending ${fmtLog(ctx.pendingLog)}); softcap ${goalTier} starts at ${fmtLog(g.targetLog)}. With your current Concept Milestones the best brush plan gets ${reach ? `to about softcap ${reach}` : 'nowhere near the softcap'} in two weeks. More Milestones (Plan › Run) raise that a lot; or lower the goal above for a path now.` });
+        sub: `${tierNow}. ${reach ? `The best brush plan gets to about softcap ${reach} in that time.` : 'No brush plan reaches the softcap in that time.'} Lower the goal above, or reach more Concept Milestones (Plan › Run).` });
       return items;
     }
     plan = g.plan;
@@ -1849,69 +1849,29 @@ function qePlan(ctx) {
   }
   if (!plan) { items.push(noQe); return items; }
   ctx.qePlan = plan;
-  // Each brush set is named by the preset that holds it: one already saved in the game, else the
-  // Presets tab's suggestion for that slot, else the brushes themselves.
-  const presets = col.presets || [];
-  const suggested = presetPlan(ctx);
-  const hotkey = (slot) => (slot <= 10 ? ` (Shift+${slot % 10})` : '');
-  const label = (ids, names) => {
-    if (!ids.length) return { text: 'no brush', how: '' };
-    const same = (list) => list.length === ids.length && ids.every((id) => list.includes(id));
-    const brushes = names.join(' + ');
-    const i = presets.findIndex((p) => same(p.brushIds || []));
-    if (i >= 0) return { text: `Preset ${i + 1}${presets[i].name ? ` “${presets[i].name}”` : ''}${hotkey(i + 1)}`, how: brushes };
-    const p = suggested.find((q) => q.picks.length && same(q.picks.map((x) => x.b.id)));
-    if (p) return { text: `Preset ${p.slot} “${p.name}”${hotkey(p.slot)}`, how: `${brushes}; not saved in the game yet: set it up as on Brushes › Presets` };
-    return { text: brushes, how: 'no preset holds this; equip by hand' };
-  };
-  // Named by what the brushes do ("Coffee Concept", "Wax Concept + Ink Concept", "QE"); the
-  // preset that holds them goes in the detail line.
-  const fxName = (k) => (k === 'qe' ? 'QE Gain' : k.startsWith('concept:') ? `${k.slice(8)} Concept` : k.startsWith('reward:') ? `${k.slice(7)} rewards` : k);
-  const fxLabel = (fx) => Object.keys(fx || {}).filter((k) => Number(fx[k]) > 1).map(fxName).join(' + ');
-  const named = (seg) => fxLabel(seg.effects) || label(seg.ids, seg.names).text;
-  const relevantText = (fx) => Object.entries(fx).map(([k, v]) => effectText(k, Number(Number(v).toPrecision(4)))).join(' + ') || 'no QE effect';
-  const segText = (seg) => { const n = fxLabel(seg.effects); const l = n ? null : label(seg.ids, seg.names); return { text: n || l.text, sub: `${n ? seg.names.join(' + ') : l.how} · ${relevantText(seg.effects)}`.replace(/^ · /, '') }; };
-  const nowSet = new Set(col.equipped || []);
-  const first = plan.segments[0];
-  const wearing = first.ids.length === nowSet.size && first.ids.every((id) => nowSet.has(id));
-  const endWord = h.tier ? `softcap ${h.tier}` : 'reset';
-  const until = plan.segments.length > 1 ? `until ${clockAt(ctx.now, first.toMin)} (${fmtSecs(first.toMin * 60)})` : `until ${h.tier ? endWord : 'your reset'}`;
-  const horizonText = h.tier
-    ? `Softcap ${h.tier} at about ${clockAt(ctx.now, minutes)}, in ${fmtSecs(minutes * 60)} (${h.nowTier ? `you're at softcap ${h.nowTier} now` : 'below the softcap now'}).`
-    : `Reset at ${clockAt(ctx.now, minutes)}, in ${fmtSecs(minutes * 60)}${h.set ? '' : ` (${h.label}: set your reset time above)`}.`;
-  if (plan.brushesLocked) {
-    items.push({ kind: 'skip', text: 'Brushes can’t be changed in this universe.', sub: horizonText });
-  } else {
-    const f = segText(first);
-    const many = first.ids.length > 1 ? 'brushes' : 'brush';
-    items.push({ kind: wearing ? 'ok' : 'do',
-      text: wearing ? `Right ${many} now: ${f.text}, ${until}` : `Wear your ${f.text} ${many} now, ${until}`,
-      sub: `${f.sub}.${ctx.reset && ctx.reset.mode === 'now' && !h.tier ? '' : ` ${horizonText}`}` });
+  if (plan.brushesLocked) items.push({ kind: 'skip', text: 'Brushes can’t be changed in this universe.' });
+  else {
+    // Named by what each brush is worn for: its strongest effect that feeds QE here, not every
+    // effect it has ("Wax Concept", "QE Gain").
+    const keys = qeKeys(ctx);
+    const best = (b) => keys.reduce((m, k) => { const v = Number(((b || {}).effects || {})[k]) || 1; return v > m.v ? { k, v } : m; }, { k: null, v: 1 }).k;
+    const purpose = (seg) => [...new Set(seg.ids.map((id) => best(brushes.find((b) => b.id === id))).filter(Boolean))]
+      .map((k) => (k === 'qe' ? 'QE Gain' : `${k.split(':')[1]} Concept`)).join(' + ') || seg.names.join(' + ') || 'No brush';
+    items.push(...swapSchedule(ctx, plan.segments, purpose));
   }
-  // The swap schedule, in the terms of the game's "Equip in X minutes" preset timers.
-  if (plan.segments.length > 1) items.push(...swapSchedule(ctx, plan.segments, segText, plan.brushesLocked));
-  // What it is worth.
-  const gainLog = (endLog) => (endLog > plan.pendingNowLog ? endLog + Math.log10(1 - Math.pow(10, plan.pendingNowLog - endLog)) : -Infinity);
-  const planGain = gainLog(plan.planEndLog);
-  const cmp = [];
-  const vsNow = plan.planRawLog - plan.current.rawLog;
-  cmp.push(`${ratioText(vsNow)} vs keeping ${named(plan.current)} on (+${fmtLog(gainLog(plan.current.endLog))})`);
-  if (plan.segments.length > 1) cmp.push(`${ratioText(plan.planRawLog - plan.bestConstant.rawLog)} vs the best single choice, ${named(plan.bestConstant)}, all the way (+${fmtLog(gainLog(plan.bestConstant.endLog))})`);
+  // Milestones the times count on.
   const claim = plan.milestones.filter((e) => e.atMin === 0).map((e) => `${e.currency} M${e.level}`);
   const later = plan.milestones.filter((e) => e.atMin > 0).map((e) => `${e.currency} M${e.level} at ~${clockAt(ctx.now, e.atMin)}`);
-  const ms = [...(claim.length ? [`claiming ${claim.join(', ')} now (they're ready)`] : []), ...later.map((t) => `reaching ${t}`)];
-  const assumes = `${ms.length ? ` Assumes ${ms.join(' and ')}${later.length ? ' (at your current earning rate)' : ''}.` : ''} Worked out with the game’s own Concept and softcap math from your save; QE from other sources and Temporal Skips are not included.`;
+  const counts = `${claim.length ? ` Claim ${claim.join(', ')} now: the plan counts on it.` : ''}${later.length ? ` Counts on reaching ${later.join(', ')}.` : ''}`;
   if (h.tier) {
-    const tierOf = (l) => softcapTier(l, ctx.softcapBaseLog);
-    const alt = [`keeping ${named(plan.current)} on gets to softcap ${tierOf(plan.current.endLog)}`];
-    if (plan.segments.length > 1) alt.push(`the best single choice, ${named(plan.bestConstant)}, gets to softcap ${tierOf(plan.bestConstant.endLog)}`);
     items.push({ kind: 'meter', text: `Softcap ${h.tier} in ${fmtSecs(minutes * 60)}, at about ${clockAt(ctx.now, minutes)}`,
-      sub: `Pending QE ${fmtLog(ctx.pendingLog)} now (${h.nowTier ? `softcap ${h.nowTier}` : 'below the softcap'}); softcap ${h.tier} starts at ${fmtLog(tierStartLog(ctx.softcapBaseLog, h.tier))}. In the same time, ${alt.join(', and ')}.${assumes}`,
+      sub: `${h.nowTier ? `Softcap ${h.nowTier}` : 'Below the softcap'} now.${counts}`,
       bar: Math.max(0, Math.min(1, h.nowTier / h.tier)) });
     return items;
   }
-  items.push({ kind: 'meter', text: `+${fmtLog(planGain)} QE by the reset (${fmtLog(plan.planEndLog)} pending)`,
-    sub: `That's ${cmp.join('; ')}.${assumes}` });
+  const gain = plan.planEndLog > plan.pendingNowLog ? plan.planEndLog + Math.log10(1 - Math.pow(10, plan.pendingNowLog - plan.planEndLog)) : -Infinity;
+  items.push({ kind: 'meter', text: `+${fmtLog(gain)} QE by your reset at ${clockAt(ctx.now, minutes)}`,
+    sub: `${fmtLog(plan.planEndLog)} pending then.${h.set ? '' : ' Set your reset time above.'}${counts}` });
   return items;
 }
 

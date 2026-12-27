@@ -698,7 +698,11 @@ function itemRow(item, idx, link = item.link) {
   const kind = el('span', 'kind');
   kind.append(icon(KIND_ICONS[item.kind] || 'dash'));
   const main = el('div', 'item-main');
-  main.append(el('div', 'item-title', text));
+  const title = el('div', 'item-title', text);
+  // `mark`: the part of the headline to pick out (a brush timer).
+  const at = item.mark ? text.indexOf(item.mark) : -1;
+  if (at >= 0) title.replaceChildren(text.slice(0, at), el('span', 'item-mark', item.mark), text.slice(at + item.mark.length));
+  main.append(title);
   if (item.sub) main.append(el('div', 'item-sub', item.sub));
   if (typeof item.bar === 'number') {
     const meter = el('div', 'bar');
