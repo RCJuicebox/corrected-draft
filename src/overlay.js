@@ -1201,7 +1201,7 @@ function killPlanGroup(kp, id = 'Kill plan') {
   const details = group(id, 'Kill plan', { open: true, pills });
   const list = el('div', 'items');
   const worth = kp.scored === 'artist'
-    ? `Kills what builds this run's ATK and HP and raises your chance against the Artist most (each sketch's full run of rewards, simulated; new Glossary entries count too)${kp.measuring ? `, still measuring ${kp.measuring} sketches` : ''}, `
+    ? `Kills what builds this run's ATK and HP and raises your chance ${kp.against || 'against the Artist'} most (each sketch's full run of rewards, simulated; new Glossary entries count too)${kp.measuring ? `, still measuring ${kp.measuring} sketches` : ''}, `
     : 'Kills what gives ATK, HP or Armor (or is new to your Glossary, or pays for the Artist tool), ';
   list.append(el('div', 'meta-line', worth
     + 'in an order whose removals land on junk. Junk stays unbeaten on purpose: every unbeaten sketch is somewhere a removal can land. '

@@ -3307,7 +3307,7 @@ let beatMemo = { key: null, value: null };
 let valueMemo = { key: null, value: null };
 let valueDone = null; // the last fully measured set, used while a new one is measured
 // Kept on disk by main.js, so a restart uses the last set at once instead of the stat-share guess.
-const CACHE_VERSION = 4; // 1 could hold a flat set (all scores ~0); 2 was measured without the stats' base values; 3 far past the odds you fight at
+const CACHE_VERSION = 5; // 1 could hold a flat set (all scores ~0); 2 was measured without the stats' base values; 3 far past the odds you fight at; 4 against an Artist you always beat
 function getArtistCache() { return valueDone ? { version: CACHE_VERSION, universe: valueDone.universe, value: valueDone.value } : null; }
 function setArtistCache(c) {
   if (c && c.version === CACHE_VERSION && c.universe && c.value && c.value.pts) {
@@ -3316,7 +3316,7 @@ function setArtistCache(c) {
     valueMemo = { key: c.value.key, value: valueDone.value };
   }
 }
-const FALLBACK_W = { attack: 1, maxHp: 0.6, armor: 0.3 }; // used when there is no Artist fight to measure against
+const FALLBACK_W = { attack: 1, maxHp: 0.6, armor: 0.3 }; // used when there is no fight to measure against (Min and Max Damage count as the ATK they are worth)
 const MEASURE_MS = 1000; // simulation time per reading (all sections together); the rest waits for the next one
 
 // What each sketch is worth for clearing the universe: how much its whole run of rewards raises
@@ -3325,6 +3325,49 @@ const MEASURE_MS = 1000; // simulation time per reading (all sections together);
 // ATK counts for much more than a big single step suggests. Glossary multiplies only ATK and HP;
 // other stats keep their own scale (Shop upgrades, caps). Measured a little per reading and kept
 // until your best run moves.
+// Once the Artist is a sure win he can't tell sketches apart (every score was 0, and the picks fell
+// back to ATK, HP and Armor), so they are scored against the nearest fights you don't win reliably:
+// ones that are close now, then ones that will be once your ATK and HP grow (`m` times). Several,
+// because one fight can turn on a single stat (Counter against Showpen, Curse against Edgar).
+const SURE_WIN = 0.9;
+const HARD_FIGHTS = 5;
+const HARD_BAND = [0.15, 0.85]; // odds that still move visibly both ways
+const HARD_REACH = [1.3, 1.7, 2.2, 3, 4, 6]; // ATK and HP multiples tried for a fight you lose now
+const SLOW_FIGHT = 60; // seconds: longer ones take minutes to simulate for every sketch
+const HARD_RUNS = 2500; // fights per score, shared by weight
+const HARD_SWAP_GAIN = 0.03; // SWAP_GAIN for these scores (more fights each, so less noise)
+const grown = (P, m) => ({ ...P, attack: num(P.attack) * m, maxHp: num(P.maxHp) * m });
+// The ATK and HP multiple at which this fight is about even, or null when it is out of reach, too
+// slow, or already safe.
+function hardFight(ctx, P, id) {
+  const x = ctx.info.get(id);
+  const sk = { id, name: x.name, stats: x.stats };
+  const at = (m) => longShot(grown(P, m), sk, ctx.universe, ctx.ta, { budgetMs: 1e9, maxRuns: 60 });
+  const now = at(1);
+  if (now.winRate > HARD_BAND[1]) return null;
+  if (now.winRate >= HARD_BAND[0]) return now.avgFight <= SLOW_FIGHT ? { sk, m: 1 } : null;
+  let lo = 1, hi = 0;
+  for (const m of HARD_REACH) {
+    const q = at(m);
+    if (q.winRate >= 0.5) { if (q.avgFight > SLOW_FIGHT) return null; hi = m; break; }
+    lo = m;
+  }
+  if (!hi) return null;
+  for (let i = 0; i < 4; i++) { const mid = Math.sqrt(lo * hi); if (at(mid).winRate >= 0.5) hi = mid; else lo = mid; }
+  return at(hi).winRate <= HARD_BAND[1] ? { sk, m: hi } : null;
+}
+// Your win chance in what a set is measured against: the Artist, or its hard fights with nearer
+// ones counting more (1 / m). (Artist stats already include the universe's multipliers; a sketch's
+// don't.) `more` multiplies the fights simulated.
+function measuredOdds(ctx, v, P, more = 1) {
+  if (!v.fights) return longShot(P, v.sk, ctx.universe, ctx.ta, { budgetMs: 1e9, maxRuns: 1000, raw: true }).winRate;
+  const all = v.fights.reduce((t, f) => t + 1 / f.m, 0);
+  return v.fights.reduce((t, f) => {
+    const w = 1 / f.m / all;
+    return t + w * longShot(grown(P, f.m), f.sk, ctx.universe, ctx.ta, { budgetMs: 1e9, maxRuns: Math.max(100, Math.round(HARD_RUNS * w * more)) }).winRate;
+  }, 0);
+}
+
 function artistValues(ctx, rows, eff) {
   const u = ctx.universe;
   if (!u || !u.artistStats) return null;
@@ -3351,7 +3394,6 @@ function artistValues(ctx, rows, eff) {
   const here = new Set(ctx.state.availableSketches || []);
   const wanted = (r) => (r.chance >= BEATABLE || r.erasedChance >= BEATABLE) && r.gains.length && (r.rarity === 'rough' || r.rarity === 'framed' || ((r.rarity === 'scrap' || here.has(r.id)) && (ctx.guaranteedNow.has(r.id) || here.has(r.id))));
   let v = valueMemo.key === key ? valueMemo.value : null;
-  const opts = { budgetMs: 1e9, maxRuns: 1000, raw: true };
   // Decay-immune stats (attack speed, dodge, crit chance…) decay at rate 1 per win instead of your
   // Reward Decay, and skip the universe's stat-reward multiplier (`isDecayImmune` in the game).
   const T = new Map((ctx.data.statTable || []).map((r) => [r.key, r]));
@@ -3380,15 +3422,33 @@ function artistValues(ctx, rows, eff) {
       const b = num((T.get('attackSpeed') || {}).base) + num(battle.attackSpeed);
       mult.attackSpeed = b > 0 && num(Pn.attackSpeed) > 0 ? num(Pn.attackSpeed) / b : 1;
     }
-    const base = longShot(P0, sk, u, ctx.ta, opts).winRate;
+    v = { key, at, real, P0, sk, scale, mult, retry: target, pts: {}, left: 0 };
+    v.base = measuredOdds(ctx, v, P0);
+    if (v.base >= SURE_WIN) v.pick = { todo: rows.filter((r) => r.rarity !== 'scrap' && r.chance <= HARD_BAND[1]).map((r) => r.id), found: [] };
     // ATK and HP together, for what a Glossary entry is worth (it raises both for good).
-    const both = longShot({ ...P0, attack: P0.attack * 1.1, maxHp: P0.maxHp * 1.1 }, sk, u, ctx.ta, opts).winRate;
-    v = { key, at, real, P0, sk, scale, mult, retry: target, base, perAtkHp: Math.max(0, (both - base) / 0.1), pts: {}, left: 0 };
+    else v.perAtkHp = Math.max(0, (measuredOdds(ctx, v, grown(P0, 1.1)) - v.base) / 0.1);
     valueMemo = { key, value: v };
   }
   const order = (r) => (here.has(r.id) ? 0 : ctx.guaranteedNow.has(r.id) ? 1 : r.isNew ? 3 : 2);
   const todo = rows.filter((r) => wanted(r) && !(r.id in v.pts)).sort((x, y) => order(x) - order(y));
   if (ctx.measureUntil === undefined) ctx.measureUntil = Date.now() + MEASURE_MS;
+  // First which fights to measure in, a few per reading.
+  if (v.pick) {
+    while (v.pick.todo.length && Date.now() <= ctx.measureUntil) {
+      const f = hardFight(ctx, v.P0, v.pick.todo.shift());
+      if (f) v.pick.found.push(f);
+    }
+    v.left = Math.max(1, todo.length);
+    if (v.pick.todo.length) return v;
+    // Your odds as you are, on a reading of their own: thousands of fights.
+    if (!v.fights && v.pick.found.length) {
+      v.fights = v.pick.found.sort((a, b) => a.m - b.m).slice(0, HARD_FIGHTS);
+      v.base = measuredOdds(ctx, v, v.P0, 2);
+      return v;
+    }
+    delete v.pick;
+    v.perAtkHp = Math.max(0, (measuredOdds(ctx, v, grown(v.P0, 1.1)) - v.base) / 0.1);
+  }
   let done = 0;
   for (const r of todo) {
     if (Date.now() > ctx.measureUntil) break;
@@ -3405,7 +3465,7 @@ function artistValues(ctx, rows, eff) {
         if (g.stat === 'attackSpeed') P[g.stat] = Math.max(100, P[g.stat]);
       }
     }
-    v.pts[r.id] = longShot(P, sk, u, ctx.ta, opts).winRate - v.base;
+    v.pts[r.id] = measuredOdds(ctx, v, P) - v.base;
     done++;
   }
   v.left = todo.length - done;
@@ -3455,7 +3515,7 @@ const PERCENT_STATS = new Set(['dodge', 'lifesteal', 'counter', 'parry', 'glanci
 function statWorth(ctx) {
   // Measured only once the sketch scores are done (they matter more), from the finished set.
   const v = valueDone && ctx.universe && valueDone.universe === ctx.universe.id ? valueDone.value : null;
-  if (!v) return null;
+  if (!v || v.fights) return null; // the summary is about the Artist
   if (!v.worth) {
     const keys = new Set();
     for (const x of ctx.data.sketchInfo || []) if (rollable(ctx, x.rarity)) for (const r of x.statRewards || []) if (/Chance$/.test(r.stat) || PERCENT_STATS.has(r.stat)) keys.add(r.stat);
@@ -3473,8 +3533,11 @@ function statWorth(ctx) {
 }
 
 // How the picks were weighed, in a sentence.
+const fightNames = (W) => { const n = W.fights.map((f) => f.sk.name); return n.length > 1 ? `${n.slice(0, -1).join(', ')} and ${n[n.length - 1]}` : n[0]; };
+const measuredBy = (W) => (W && W.fights ? `in your nearest hard fights (${fightNames(W)}, nearest first; later ones count less)` : 'against the Artist');
 function weightsNote(W, measuring = 0) {
-  if (!W) return measuring ? `Weighed by ATK, HP and Armor for now, at your best run in this universe: still simulating ${measuring} sketches against the Artist, and the picks switch to that once all are done.` : 'Weighed by ATK, HP and Armor (no Artist fight to measure against yet), at your best run in this universe.';
+  if (!W) return measuring ? `Weighed by ATK, Min and Max Damage, HP and Armor for now, at your best run in this universe: still simulating ${measuring} sketches against the Artist, and the picks switch to that once all are done.` : 'Weighed by ATK, Min and Max Damage, HP and Armor (no Artist fight to measure against yet), at your best run in this universe.';
+  if (W.fights) return `Each is what a full run of its rewards adds to your chance ${measuredBy(W)}; the Artist is already a sure win.${measuring ? ` Re-measuring for your new best run (${measuring} sketches); these picks hold until that is done.` : ''}`;
   return `Each is what a full run of its rewards adds to your chance against the Artist at ATK ×${W.retry.atk}${W.retry.hp > 1 ? ` and HP ×${W.retry.hp}` : ''} of your best run here (${Math.round(W.base * 100)}% a try without it).${measuring ? ` Re-measuring for your new best run (${measuring} sketches); these picks hold until that is done.` : ''}`;
 }
 
@@ -3518,10 +3581,17 @@ function beatCandidates(ctx) {
   const pool = {};
   for (const r of rows) if (r.chance >= BEATABLE) for (const g of r.gains) pool[g.stat] = (pool[g.stat] || 0) + g.amount * eff;
   const scaleOf = (k) => (W && W.scale[k]) || Math.max(Math.abs(num(battle[k])), Math.abs(pool[k] || 0) * 0.5, 1);
+  // Min and Max Damage as a share of your average hit, which is what ATK's share is too.
+  const hitShare = (g) => {
+    const held = num(((ctx.data.statTable || []).find((x) => x.key === g.stat) || {}).base) + num(battle[g.stat]);
+    const all = num(PP.minDamage) + num(PP.maxDamage);
+    return held > 0 && all > 0 ? g.amount * eff * (num(ctx.P[g.stat]) / held) / all : 0;
+  };
   for (const r of rows) {
     // Linear stand-in: the fallback, and the order for sketches not measured yet (kept below any
     // measured value).
     let lin = 0;
+    for (const g of r.gains) if (g.stat === 'minDamage' || g.stat === 'maxDamage') lin += FALLBACK_W.attack * hitShare(g);
     for (const g of r.gains) { g.value = Math.abs(g.amount * eff / scaleOf(g.stat)); lin += (FALLBACK_W[g.stat] || 0) * Math.max(0, g.amount) * eff / scaleOf(g.stat); }
     r.gains.sort((p, q) => q.value - p.value);
     const measured = W && r.id in W.pts;
@@ -4007,6 +4077,7 @@ function beatEveryRunItems(ctx) {
   // Runs go on after the Artist is beaten, for QE: Concept milestones come first then.
   const done = Boolean(ctx.mv.currentUniverseArtistDefeated);
   const { rows, payable, weights: W, measuring } = beatCandidates(ctx);
+  const swapGain = W && W.fights ? HARD_SWAP_GAIN : SWAP_GAIN;
   const items = [];
   const sel = ctx.state.guaranteedSketchSelections || {};
   const chosenAll = new Set(Object.values(sel).flatMap((v) => (Array.isArray(v) ? v : [])));
@@ -4109,7 +4180,7 @@ function beatEveryRunItems(ctx) {
     // A late one (see winsSoon) counts at LATE_SHARE of its worth; the tool payer keeps its slot.
     const late = (r) => !r.toolSource && !winsSoon(r);
     const worth = (r) => r.value * (late(r) ? LATE_SHARE : 1);
-    const edge = (r) => worth(r) + (W && isSel(r) ? SWAP_GAIN : 0);
+    const edge = (r) => worth(r) + (W && isSel(r) ? swapGain : 0);
     const pool = rows.filter((r) => r.rarity === rar && (okChance(r) || r.toolSource)).sort((a, b) => edge(b) - edge(a));
     const pickText = (p) => {
       if (!late(p)) return rowText(p);
@@ -4117,7 +4188,7 @@ function beatEveryRunItems(ctx) {
       return t.endsWith(')') ? `${t.slice(0, -1)}, late in a run: counts half)` : `${t} (late in a run: counts half)`;
     };
     // Said only when it changed the picks: a late sketch that would have made the cut on full worth.
-    const byFull = pool.slice().sort((a, b) => (b.value + (W && isSel(b) ? SWAP_GAIN : 0)) - (a.value + (W && isSel(a) ? SWAP_GAIN : 0)));
+    const byFull = pool.slice().sort((a, b) => (b.value + (W && isSel(b) ? swapGain : 0)) - (a.value + (W && isSel(a) ? swapGain : 0)));
     const lateCut = !W && measuring ? [] : byFull.slice(0, slots).filter(late);
     const picks = [...conceptPicks[rar]];
     let used = picks.length;
@@ -4148,7 +4219,7 @@ function beatEveryRunItems(ctx) {
     const drop = cur.filter((id) => !want.has(id)).map((id) => sketchName(ctx, id));
     items.push({ kind: add.length ? 'do' : 'ok',
       text: add.length ? `Guaranteed ${label} (${slots}): add ${add.map((p) => p.name).join(', ')}` : `Guaranteed ${label} (${slots}): already right`,
-      sub: `${drop.length ? `Drop ${drop.join(', ')}. ` : ''}The ${slots}: ${[...picks.map((p) => (conceptWhy.has(p.id) ? `${p.name} (for QE: ${conceptWhy.get(p.id).join(', ')})` : pickText(p))), ...kept.map((id) => `${sketchName(ctx, id)} (${done && !W && measuring ? 'keep for now' : 'keep: nothing better you can guarantee'})`)].join('; ')}. ${conceptPicks[rar].length ? 'The QE picks count a full run of their wins, together. ' : ''}${conceptPicks[rar].some((p) => wrongIds.has(p.id)) ? `${conceptPicks[rar].filter((p) => wrongIds.has(p.id)).map((p) => p.name).join(' and ')} ${conceptPicks[rar].filter((p) => wrongIds.has(p.id)).length > 1 ? 'pay' : 'pays'} that only with your reward presets in the order Brushes › Presets shows (see Do now). ` : ''}${done ? (!W && measuring ? `The others stay as they are while ${measuring} sketches are measured (a few minutes).` : W ? 'The others are ranked by how much their stats help a hard fight (measured against the Artist).' : 'The others are ranked by ATK, HP and Armor.') : weightsNote(W, measuring)}${lateCut.length ? ` ${lateCut.map((r) => r.name).join(' and ')} ${lateCut.length > 1 ? 'count' : 'counts'} half: you can't beat ${lateCut.length > 1 ? 'them' : 'it'} at half your best run's ATK and HP, so ${lateCut.length > 1 ? 'they fall' : 'it falls'} only at the end of a run, with little run left for the rewards to help other kills.` : ''} Once set, these stay: a change is only suggested for another milestone${W ? ` or ${Math.round(SWAP_GAIN * 100)}+ points` : ''}. Only sketches beaten in this universe can be guaranteed; the picks apply from your next Redraw.` });
+      sub: `${drop.length ? `Drop ${drop.join(', ')}. ` : ''}The ${slots}: ${[...picks.map((p) => (conceptWhy.has(p.id) ? `${p.name} (for QE: ${conceptWhy.get(p.id).join(', ')})` : pickText(p))), ...kept.map((id) => `${sketchName(ctx, id)} (${done && !W && measuring ? 'keep for now' : 'keep: nothing better you can guarantee'})`)].join('; ')}. ${conceptPicks[rar].length ? 'The QE picks count a full run of their wins, together. ' : ''}${conceptPicks[rar].some((p) => wrongIds.has(p.id)) ? `${conceptPicks[rar].filter((p) => wrongIds.has(p.id)).map((p) => p.name).join(' and ')} ${conceptPicks[rar].filter((p) => wrongIds.has(p.id)).length > 1 ? 'pay' : 'pays'} that only with your reward presets in the order Brushes › Presets shows (see Do now). ` : ''}${done ? (!W && measuring ? `The others stay as they are while ${measuring} sketches are measured (a few minutes).` : W ? `The others are ranked by how much a full run of their rewards adds to your chance ${measuredBy(W)}.` : 'The others are ranked by ATK, Min and Max Damage, HP and Armor.') : weightsNote(W, measuring)}${lateCut.length ? ` ${lateCut.map((r) => r.name).join(' and ')} ${lateCut.length > 1 ? 'count' : 'counts'} half: you can't beat ${lateCut.length > 1 ? 'them' : 'it'} at half your best run's ATK and HP, so ${lateCut.length > 1 ? 'they fall' : 'it falls'} only at the end of a run, with little run left for the rewards to help other kills.` : ''} Once set, these stay: a change is only suggested for another milestone${W ? ` or ${Math.round(swapGain * 100)}+ points` : ''}. Only sketches beaten in this universe can be guaranteed; the picks apply from your next Redraw.` });
   }
   const ceiling = runCeilingItem(ctx);
   if (ceiling) items.push(ceiling);
@@ -4249,7 +4320,7 @@ function beatEveryRunItems(ctx) {
     const opts = rows.filter((r) => r.erasedChance >= BEATABLE && r.value > 0 && lift(r) > 0.01).sort((x, y) => lift(y) - lift(x));
     const inRun = opts.filter((r) => here.has(r.id) && !erased.includes(r.id) && !(runWins[r.id] > 0));
     const pct = (x) => `${Math.round(x * 100)}%`;
-    const why = (r) => `${r.name}: ${pct(r.chance)} → ${pct(r.erasedChance)} at your best run's stats${r.winPts != null ? `, its run of rewards +${Math.round(r.winPts * 100)} pts against the Artist` : ''}${r.isNew ? ', and a first win puts it in your Glossary so you can guarantee it' : ''}`;
+    const why = (r) => `${r.name}: ${pct(r.chance)} → ${pct(r.erasedChance)} at your best run's stats${r.winPts != null ? `, its run of rewards +${Math.round(r.winPts * 100)} pts ${measuredBy(W)}` : ''}${r.isNew ? ', and a first win puts it in your Glossary so you can guarantee it' : ''}`;
     const nowPick = inRun[0];
     const left = uses - erased.length;
     const elsewhere = opts.filter((r) => !here.has(r.id)).slice(0, 3);
@@ -4403,7 +4474,7 @@ function killPlanInputs(state, data, history = []) {
   try {
     const bc = beatCandidates(ctx);
     if (bc.weights) {
-      values = { pts: {}, perAtkHp: bc.weights.perAtkHp, left: bc.measuring };
+      values = { pts: {}, perAtkHp: bc.weights.perAtkHp, left: bc.measuring, against: measuredBy(bc.weights) };
       for (const r of bc.rows) if (r.measured) values.pts[r.id] = Math.max(0, r.winPts);
     }
   } catch { /* kill plan uses its own values */ }

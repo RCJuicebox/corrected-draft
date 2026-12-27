@@ -289,7 +289,7 @@ function killPlan(state, data, inputs) {
   return {
     brushes: inputs.brushes || null, steps, holds, farming, later: later.map((l) => ({ ...l, atRisk: rarityThreat(l, steps) })), junkCount: junk.length,
     changes, lead: lead ? lead.id : null, stillPaying, maxPriority, tool: tool ? { cur: tool.cur, brush: tool.brush } : null, softcap: inputs.softcap || null,
-    unbeaten: unbeaten.length, measuring: sim ? sim.left : 0, scored: sim ? 'artist' : 'stats', worth: WORTH,
+    unbeaten: unbeaten.length, measuring: sim ? sim.left : 0, scored: sim ? 'artist' : 'stats', against: (sim && sim.against) || 'against the Artist', worth: WORTH,
   };
 }
 
