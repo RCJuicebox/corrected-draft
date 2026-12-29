@@ -1871,8 +1871,8 @@ function qePlan(ctx) {
   const later = plan.milestones.filter((e) => e.atMin > 0).map((e) => `${e.currency} M${e.level} at ~${clockAt(ctx.now, e.atMin)}`);
   const counts = `${claim.length ? ` Claim ${claim.join(', ')} now: the plan counts on it.` : ''}${later.length ? ` Counts on reaching ${later.join(', ')}.` : ''}`;
   if (h.tier) {
-    items.push({ kind: 'meter', text: `Softcap ${h.tier} in ${minutes < 90 ? `${wholeMinutes(minutes)} min` : fmtSecs(minutes * 60)}, at about ${clockAt(ctx.now, minutes)}`,
-      sub: `${h.nowTier ? `Softcap ${h.nowTier}` : 'Below the softcap'} now.${counts}`,
+    items.push({ kind: 'meter', text: `Softcap ${h.tier} in ${minutes < 90 ? `${wholeMinutes(minutes)} min` : fmtSecs(minutes * 60)}, at about ${clockAt(ctx.now, minutes)}: ~${fmtLog(plan.planEndLog)} QE`,
+      sub: `${h.nowTier ? `Softcap ${h.nowTier}` : 'Below the softcap'} now, with ${fmtLog(ctx.pendingLog)} QE pending.${counts}`,
       bar: Math.max(0, Math.min(1, h.nowTier / h.tier)) });
     return items;
   }
