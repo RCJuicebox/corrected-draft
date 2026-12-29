@@ -815,7 +815,7 @@ function doNow(ctx) {
     const allowed = 1 + (Number(fund.rewardBoosterUses) || 0);
     const used = (state.boostedSketchIds || []).length;
     if (used < allowed) {
-      // The Every run picks (guaranteed sketches worth the most, or crossing a Concept milestone),
+      // The Every run picks (Scraps and guaranteed sketches worth the most, or crossing a Concept milestone),
       // the ones not boosted or beaten yet; else the first unbeaten sketch paying the target.
       try { beatEveryRun(ctx); } catch { /* falls back below */ }
       const runWins = state.sketchRunVictories || {};
@@ -823,8 +823,10 @@ function doNow(ctx) {
       const open = (ctx.boosterPicks || []).filter((p) => !boosted.includes(p.id) && !(num(runWins[p.id]) > 0)).slice(0, allowed - used);
       const pct = fund.rewardBoosterEffect || 50;
       const t = open.length ? null : bestBoosterTarget(ctx);
-      items.push({ kind: 'do', text: `Reward Booster unused (${allowed - used} left this Redraw).`,
-        sub: open.length ? `Put it on ${open.map((p) => p.name).join(' and ')} before ${open.length > 1 ? 'their' : 'its'} first win: ${open.length > 1 ? 'they are' : 'it is'} the guaranteed ${open.length > 1 ? 'sketches' : 'sketch'} worth the most (see Every run). It boosts future wins by +${pct}%.`
+      if (ctx.boosterWait) items.push({ kind: 'note', text: `Hold your Reward Booster (${allowed - used} left this Redraw).`,
+        sub: `Still simulating which sketch is worth the most (${ctx.boosterWait} left, about a second a reading), and a boost can't be moved. The pick shows here when that's done.` });
+      else items.push({ kind: 'do', text: `Reward Booster unused (${allowed - used} left this Redraw).`,
+        sub: open.length ? `Put it on ${open.map((p) => p.name).join(' and ')} before ${open.length > 1 ? 'their' : 'its'} first win: ${open.length > 1 ? 'they are' : 'it is'} worth the most of your Scraps and guaranteed sketches (see Every run). It boosts future wins by +${pct}%.`
           : t ? `Put it on ${t.name} before its first win (pays ${rewardText(t)}). It boosts future wins by +${pct}%.`
             : 'Use it on a sketch you can beat before its first win; it only boosts future wins.' });
     }
@@ -1762,6 +1764,9 @@ function softcapGoal(ctx, tier, solve) {
   return { plan, targetLog, minutes: hi };
 }
 
+// Minutes for a timer: always up to the next whole one, never under 1.
+const wholeMinutes = (min) => Math.max(1, Math.ceil(min - 1e-6));
+
 // One row per swap: "Wax Concept - Equip in 26 Minutes - 8:26 AM - 8:38 AM". The game's preset
 // timers (Advanced Brush Settings) take whole minutes, all count from the moment they are started,
 // and each preset holds one, so every row's minutes are from now and a brush that comes back later
@@ -1776,13 +1781,12 @@ function swapSchedule(ctx, segments, purpose) {
   const same = (a, b) => a.length === b.length && a.every((id) => b.includes(id));
   const triggers = (p) => (p.battleCurrencies || []).length + (p.milestoneCurrencies || []).length;
   const timed = new Set(); // presets whose timer an earlier row already uses
-  // Rounded to the timers' whole minutes. A stretch that rounds to nothing is left out (the one
-  // before runs on), except the last, which always gets its final minute. A plan of only a couple
-  // of minutes is too short for timers: exact times, swapped by hand.
-  const endMin = segments[segments.length - 1].toMin;
-  const byHand = endMin < 3;
+  // Always rounded up to the timers' whole minutes: 1 to 60 seconds is 1 minute, 61 is 2. Of swaps
+  // that land on the same minute only the last is kept. When rounding up puts the last swap at the
+  // end of the plan or past it, that brush still gets a minute.
   const last = segments.length - 1;
-  const at = segments.map((s, i) => (byHand ? s.fromMin : i ? Math.max(1, Math.min(Math.round(s.fromMin), Math.ceil(endMin) - 1)) : 0));
+  const at = segments.map((s, i) => (i ? wholeMinutes(s.fromMin) : 0));
+  const endMin = Math.max(segments[last].toMin, last ? at[last] + 1 : 0);
   const kept = segments.map((seg, i) => ({ seg, at: at[i], end: endMin })).filter((x, i) => i === last || at[i] < at[i + 1])
     .filter((x, i, list) => !i || !same(x.seg.ids, list[i - 1].seg.ids));
   kept.forEach((x, i) => { if (i) kept[i - 1].end = x.at; });
@@ -1793,17 +1797,17 @@ function swapSchedule(ctx, segments, purpose) {
     const free = holding.filter((x) => !timed.has(x.k)).sort((a, b) => triggers(a.p) - triggers(b.p) || a.k - b.k)[0];
     const pick = free || holding[0];
     if (i && free) timed.add(free.k);
-    const timer = i ? `Equip in ${byHand ? fmtSecs(from * 60) : `${from} Minute${from === 1 ? '' : 's'}`}` : same(seg.ids, equipped) ? 'Equipped Now' : 'Equip Now';
+    const timer = i ? `Equip in ${from} Minute${from === 1 ? '' : 's'}` : same(seg.ids, equipped) ? 'Equipped Now' : 'Equip Now';
     const where = pick ? `Preset ${pick.k + 1}${pick.p.name ? ` “${pick.p.name}”` : ''}${free ? '' : ' (timer used above: set this one after that swap)'}` : 'Not in a preset yet';
     return { kind: i ? 'step' : same(seg.ids, equipped) ? 'ok' : 'do', mark: timer,
       text: `${purpose(seg)} - ${timer} - ${`${clockAt(ctx.now, from)} - ${clockAt(ctx.now, end)}`.replace(/\s/g, '\u00a0')}`, sub: `${where} · ${seg.names.join(' + ')}` };
   });
-  if (!byHand && rows.length > 1 && (ctx.mv.firstClearPerkIds || []).includes('advanced-brush-settings')) {
+  if (rows.length > 1 && (ctx.mv.firstClearPerkIds || []).includes('advanced-brush-settings')) {
     rows.push(col.brushAutoDisabled
       ? { kind: 'tip', text: 'Turn brush Auto on first: timers won’t start while it’s off.' }
       : { kind: 'note', text: 'Set all the timers now. Keep Auto on and the game open.' });
   }
-  return rows;
+  return { rows, endMin };
 }
 
 function qePlan(ctx) {
@@ -1857,14 +1861,17 @@ function qePlan(ctx) {
     const best = (b) => keys.reduce((m, k) => { const v = Number(((b || {}).effects || {})[k]) || 1; return v > m.v ? { k, v } : m; }, { k: null, v: 1 }).k;
     const purpose = (seg) => [...new Set(seg.ids.map((id) => best(brushes.find((b) => b.id === id))).filter(Boolean))]
       .map((k) => (k === 'qe' ? 'QE Gain' : `${k.split(':')[1]} Concept`)).join(' + ') || seg.names.join(' + ') || 'No brush';
-    items.push(...swapSchedule(ctx, plan.segments, purpose));
+    const swaps = swapSchedule(ctx, plan.segments, purpose);
+    items.push(...swaps.rows);
+    // A softcap goal moments away ends when the last (rounded up) row does.
+    if (h.tier) minutes = Math.max(minutes, swaps.endMin);
   }
   // Milestones the times count on.
   const claim = plan.milestones.filter((e) => e.atMin === 0).map((e) => `${e.currency} M${e.level}`);
   const later = plan.milestones.filter((e) => e.atMin > 0).map((e) => `${e.currency} M${e.level} at ~${clockAt(ctx.now, e.atMin)}`);
   const counts = `${claim.length ? ` Claim ${claim.join(', ')} now: the plan counts on it.` : ''}${later.length ? ` Counts on reaching ${later.join(', ')}.` : ''}`;
   if (h.tier) {
-    items.push({ kind: 'meter', text: `Softcap ${h.tier} in ${fmtSecs(minutes * 60)}, at about ${clockAt(ctx.now, minutes)}`,
+    items.push({ kind: 'meter', text: `Softcap ${h.tier} in ${minutes < 90 ? `${wholeMinutes(minutes)} min` : fmtSecs(minutes * 60)}, at about ${clockAt(ctx.now, minutes)}`,
       sub: `${h.nowTier ? `Softcap ${h.nowTier}` : 'Below the softcap'} now.${counts}`,
       bar: Math.max(0, Math.min(1, h.nowTier / h.tier)) });
     return items;
@@ -4211,36 +4218,52 @@ function beatEveryRunItems(ctx) {
     items.push({ kind: 'locked', text: `${r.name} can't be guaranteed yet`,
       sub: `Paragons need the Paragon Attainment skill${st ? ` (${fmtLog(st.costLog)} QE${st.locked ? `; ${st.locked}` : ''})` : ''}, and then take ${paragonSlots} ${r.rarity === 'rough' ? 'Rough' : 'Frame'} slots (2 with Paragon Efficiency, 1 with Paragon Singularity). Until then, beat it whenever it spawns: ${rowText(r)}.` });
   }
-  // 2. Reward Boosters: the same picks every run, from the sketches guaranteed to spawn, so they
-  // can go on before the first win (only wins after the boost count).
+  // 2. Reward Boosters: picked from the sketches sure to be on the board, so they can go on before
+  // the first win (only wins after the boost count): the guaranteed ones, and the Scraps, which
+  // all spawn every Redraw unless the universe lowers their chance or retires maxed sketches.
   if (ctx.state.rewardBoosterUnlocked) {
     const uses = 1 + num(ctx.fund.rewardBoosterUses);
     const now = [...(ctx.state.boostedSketchIds || [])];
     const runWins = ctx.state.sketchRunVictories || {};
+    const cons = u.constraints || {};
     const ok = (r) => r.rarity === 'scrap' || r.rarity === 'rough' || (r.rarity === 'framed' && num(ctx.fund.boosterFramed) > 0);
     const pct = Math.round(num(ctx.fund.rewardBoosterEffect) || 50);
-    const thisRun = new Set(asList(ctx.state.guaranteedSketchIds));
-    const planned = new Set(guaranteePlan.flatMap((g) => g.ids));
+    const scraps = rows.filter((r) => r.rarity === 'scrap').map((r) => r.id);
+    const sureScraps = (cons.scrapRarityChance ?? 100) >= 100 && !cons.retireMaxedSketches ? scraps : asList(sel.scrap);
+    const board = new Set(ctx.state.availableSketches || []);
+    const guaranteed = asList(ctx.state.guaranteedSketchIds);
+    const beatable = new Set(rows.filter((r) => r.chance >= BEATABLE).map((r) => r.id));
+    const thisRun = [...new Set([...guaranteed, ...scraps.filter((id) => board.has(id))])].filter((id) => beatable.has(id));
+    const planned = [...new Set([...guaranteePlan.flatMap((g) => g.ids), ...sureScraps])].filter((id) => beatable.has(id));
     // With the Artist out of reach, a boost goes where +${pct}% crosses a Concept milestone first.
-    const boostQe = (set, id) => {
-      if (!ctx.conceptPlan) return 0;
-      const ids = [...set];
-      return planQe(ids, new Set([id])).qe - planQe(ids).qe;
+    // One you only beat at the end of a run counts for less, as for the guarantees.
+    const pickFrom = (ids) => {
+      const base = ctx.conceptPlan ? planQe(ids).qe : 0;
+      const worth = (r) => (r.statValue + (ctx.conceptPlan ? (planQe(ids, new Set([r.id])).qe - base) * CONCEPT_PTS : 0)) * (winsSoon(r) ? 1 : LATE_SHARE);
+      return rows.filter((r) => ids.includes(r.id) && ok(r)).map((r) => ({ r, w: worth(r) }))
+        .filter((x) => x.w > 0).sort((x, y) => y.w - x.w).slice(0, uses).map((x) => x.r);
     };
-    const worth = (set, r) => r.statValue + boostQe(set, r.id) * CONCEPT_PTS;
-    const pickFrom = (set) => rows.filter((r) => set.has(r.id) && ok(r) && worth(set, r) > 0 && r.chance >= BEATABLE).sort((x, y) => worth(set, y) - worth(set, x)).slice(0, uses);
-    const picks = pickFrom(thisRun);
-    const next = pickFrom(planned);
+    // A boost can't be taken back, so no picks from the stand-in values while the sims run.
+    const waiting = !W && measuring;
+    ctx.boosterWait = waiting ? measuring : 0;
+    const picks = waiting ? [] : pickFrom(thisRun);
+    const next = waiting ? [] : pickFrom(planned);
     ctx.boosterPicks = picks;
-    if (picks.length) {
+    if (waiting) {
+      items.push({ kind: 'meter', text: 'Reward Boosters: working them out',
+        sub: `Simulating each sketch against the Artist (${measuring} left, about a second a reading). A boost can't be moved once it's on, so hold it until the picks show here.` });
+    } else if (picks.length) {
       const state = (p) => now.includes(p.id) ? 'boosted' : runWins[p.id] > 0 ? `beaten ${runWins[p.id]}× unboosted` : 'not beaten yet';
       const right = picks.every((p) => now.includes(p.id));
+      const canAct = now.length < uses && picks.some((p) => !now.includes(p.id) && num(runWins[p.id]) < ctx.maxVictories);
+      const sure = new Set([...guaranteed, ...sureScraps]);
       const changes = next.length && next.map((p) => p.id).join() !== picks.map((p) => p.id).join();
-      items.push({ kind: right ? 'ok' : 'do', text: `Reward Boosters, every run: ${picks.map((p) => p.name).join(' and ')}`,
-        sub: `+${pct}% on their rewards. Boost them at the start of the run, before their first win: only wins after it count. They are your guaranteed sketches worth the most ${done ? 'for QE, then for stats' : 'against the Artist'}: ${picks.map(rowText).join('; ')}. This run: ${picks.map((p) => `${p.name} ${state(p)}`).join(', ')}${now.filter((id) => !picks.some((p) => p.id === id)).length ? `; also used on ${now.filter((id) => !picks.some((p) => p.id === id)).map((id) => sketchName(ctx, id)).join(', ')}` : ''}.${changes ? ` With the guarantees above, from next run: ${next.map((p) => p.name).join(' and ')}.` : ''}` });
+      const others = now.filter((id) => !picks.some((p) => p.id === id));
+      items.push({ kind: right ? 'ok' : canAct ? 'do' : 'note', text: `Reward Boosters, ${picks.every((p) => sure.has(p.id)) ? 'every' : 'this'} run: ${picks.map((p) => p.name).join(' and ')}`,
+        sub: `+${pct}% on their rewards. Boost them at the start of the run, before their first win: only wins after it count. Of your Scraps and guaranteed sketches, they are worth the most ${done ? 'for QE, then for stats' : 'against the Artist'}: ${picks.map(rowText).join('; ')}. This run: ${picks.map((p) => `${p.name} ${state(p)}`).join(', ')}${others.length ? `; ${now.length >= uses ? 'boosters already used' : 'also used'} on ${others.map((id) => sketchName(ctx, id)).join(' and ')}` : ''}.${changes ? ` From next run: ${next.map((p) => p.name).join(' and ')}.` : ''}` });
     } else if (next.length) {
       items.push({ kind: 'tip', text: `Reward Boosters, from next run: ${next.map((p) => p.name).join(' and ')}`,
-        sub: `+${pct}% on their rewards; boost them before their first win. Nothing guaranteed this run is worth a boost.` });
+        sub: `+${pct}% on their rewards; boost them before their first win. Nothing sure to be on this run's board is worth a boost.` });
     }
   }
   // 2a. Meditation (worked out with the Artist target in "Goal"). Buffs last until you meditate
