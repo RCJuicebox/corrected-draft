@@ -758,7 +758,8 @@ function recordsTable(rows) {
   };
   for (const r of rows) {
     const tr = el('tr', r.here ? 'here' : '');
-    const name = el('td', 'fx-name', r.name);
+    const name = el('td', 'fx-name');
+    name.append(el('span', 'code', r.name), ...(r.short ? [' ', el('span', 'code', `(${r.short})`)] : []));
     name.append(el('span', 'muted-tag', `${r.clears} win${r.clears === 1 ? '' : 's'}${r.here ? ' · here' : ''}`));
     const kill = cell(r.kill && `${r.kill.atk} ATK`, r.kill && r.kill.note);
     if (r.kill) kill.firstChild.after(el('div', 'val', `${r.kill.hp} HP`));

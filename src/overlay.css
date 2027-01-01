@@ -472,7 +472,8 @@ button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); 
 .fx.records th, .fx.records td { padding-left: 4px; padding-right: 4px; }
 .fx.records .val { font-size: 13px; white-space: nowrap; }
 .fx.records td:last-child .val { white-space: normal; }
-.fx.records td.fx-name { white-space: nowrap; font-size: 13px; }
+.fx.records td.fx-name { font-size: 13px; }
+.fx.records .code { white-space: nowrap; }
 .fx.records .muted-tag { white-space: normal; }
 .fx.records tr.here td { background: var(--accent-bg); }
 

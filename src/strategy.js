@@ -1537,6 +1537,11 @@ function universeRules(u) {
 
 const NEXT_UNIVERSES = ['mv-easy-2', 'mv-easy-5', 'mv-medium-1', 'mv-medium-2', 'mv-medium-3', 'mv-medium-4', 'mv-hard-1', 'mv-hard-2', 'mv-hard-3'];
 
+// What players call a universe: PR3 for mv-easy-3 (PR-9ØŁ2), PA1 for mv-medium-1, Home.
+function universeShortName(u) {
+  const n = /^mv-[a-z]+-(\d+)$/.exec(u.id);
+  return n ? `${u.typeCode.split('-')[0]}${n[1]}` : DIFFICULTY_NAME[u.difficulty] || '';
+}
 function universeLabel(u) { return `${u.typeCode} (${DIFFICULTY_NAME[u.difficulty] || u.difficulty})`; }
 
 // Permanent effects a universe's first clear gives (`firstClear.effects`).
@@ -2407,7 +2412,7 @@ function universeRecords(ctx) {
     const first = kills.find((k) => Math.abs(k.qeLog - r.earliestLog) < 1e-6);
     const k = first || kills[kills.length - 1];
     return {
-      name: u.typeCode, clears: r.clears, here,
+      name: u.typeCode, short: universeShortName(u), clears: r.clears, here,
       highest: highest > -Infinity ? fmtLog(highest) : null,
       highestNote: live > r.highestLog ? 'this run' : r.rank('highest_qe').replace(/^ \(global (.*)\)$/, '$1'),
       earliest: r.earliestLog > -Infinity ? fmtLog(r.earliestLog) : null,
