@@ -743,6 +743,33 @@ function swapBody(tab, body, id = `${tab}-body`) {
   if (tab === activePage) updateCollapseBtn();
 }
 
+// Progress › Universe: one row per universe with your QE records and your stats at the Artist win.
+function recordsTable(rows) {
+  const wrap = el('div', 'fx-wrap');
+  const table = el('table', 'fx records');
+  const hr = el('tr');
+  for (const t of ['Universe', 'Highest QE', 'Earliest win', 'ATK / HP at win']) hr.append(el('th', '', t));
+  table.append(hr);
+  const cell = (value, note) => {
+    const td = el('td');
+    td.append(value ? el('span', 'val', value) : el('span', 'none', '–'));
+    if (value && note) td.append(el('div', 'src', note));
+    return td;
+  };
+  for (const r of rows) {
+    const tr = el('tr', r.here ? 'here' : '');
+    const name = el('td', 'fx-name', r.name);
+    name.append(el('span', 'muted-tag', `${r.clears} win${r.clears === 1 ? '' : 's'}${r.here ? ' · here' : ''}`));
+    const kill = cell(r.kill && `${r.kill.atk} ATK`, r.kill && r.kill.note);
+    if (r.kill) kill.firstChild.after(el('div', 'val', `${r.kill.hp} HP`));
+    tr.append(name, cell(r.highest, r.highestNote), cell(r.earliest, r.earliestNote), kill);
+    table.append(tr);
+  }
+  wrap.append(table, el('p', 'foot-note', 'Earliest win: the lowest lifetime QE you beat the Artist at. # is your global rank when the game last checked. '
+    + 'The game doesn’t save your stats at a win, so the helper logs them while it is running; – means it has none.'));
+  return wrap;
+}
+
 function sectionGroup(section) {
   const details = group(section.title, section.title, { open: !section.collapsed, pills: sectionPills(section) });
   const list = el('div', 'items');
@@ -751,7 +778,7 @@ function sectionGroup(section) {
     if (landing && landing.until > Date.now() && landing.section === section.title && landing.index === i) row.classList.add('flash');
     list.append(row);
   });
-  details.append(list);
+  details.append(section.records ? recordsTable(section.records) : list);
   return details;
 }
 

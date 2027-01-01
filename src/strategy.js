@@ -263,6 +263,7 @@ function analyze(state, data, now = Date.now(), history = [], events = {}) {
   ctx.deaths = (events.deaths || []).filter((d) => d.redrawCount === ctx.redrawCount && now - d.t <= DEATH_WINDOW_MS);
   ctx.reset = events.reset || null;
   ctx.fightLog = events.fightLog || [];
+  ctx.kills = events.kills || [];
   const sections = [];
   const run = (title, fn, opts = {}) => {
     try {
@@ -287,6 +288,11 @@ function analyze(state, data, now = Date.now(), history = [], events = {}) {
   run('This universe', universeHere, { tab: 'goal' });
   run('Clear this universe', universePlan, { tab: 'goal' });
   run('Clear checklist', clearChecklist, { tab: 'universe' });
+  // A table rather than lines: one row per universe.
+  try {
+    const records = universeRecords(ctx);
+    if (records.length) sections.push({ title: 'Universe records', items: [], records, tab: 'universe' });
+  } catch { /* left out this time */ }
   // Plan › Run.
   run('Every run', beatEveryRun, { tab: 'run' });
   run('Concept Milestones', milestones, { tab: 'run' });
@@ -314,8 +320,6 @@ function analyze(state, data, now = Date.now(), history = [], events = {}) {
   run('Skills this universe keeps', uniSkills, { tab: 'goal', complete: ctx.universe ? skillsComplete(ctx, ctx.universe.preservedSkills || []) : false });
   run('Records to beat here', recordsHere, { tab: 'goal' });
   run('Not beatable yet', beatLater, { tab: 'goal', collapsed: true });
-  // Progress › Universe, continued: universes cleared before.
-  run('Your universe records', universeRecords, { tab: 'universe' });
   // Right above the skills kept from each universe: the ranks to buy next, cheapest first.
   run('Next kept skill ranks', nextKeptRanks, { tab: 'universe' });
   // Cleared universes still to finish first, open; complete ones (every skill at max rank) last, collapsed.
@@ -2388,20 +2392,29 @@ function recordsHere(ctx) {
   return items;
 }
 
+// The Universe records table: every universe you have QE in, in the game's order. Each row has your
+// highest QE, the lowest lifetime QE you beat the Artist at, and your ATK and HP when he died (from
+// the helper's own log, see artistkills.js): that earliest win's if it was logged, else the latest.
 function universeRecords(ctx) {
-  const done = new Set(ctx.mv.completedUniverseIds || []);
-  const list = ctx.universes.filter((u) => done.has(u.id));
-  if (!list.length) return [{ kind: 'note', text: 'No universe cleared yet.' }];
-  return [{ kind: 'note', text: 'Your best in each cleared universe', sub: 'Global ranks are as the game last checked them on Steam.' },
-    ...list.map((u) => {
-      const r = universeRecordsFor(ctx, u.id);
-      const parts = [];
-      if (r.earliestLog > -Infinity) parts.push(`Earliest Victory ${fmtLog(r.earliestLog)} lifetime QE${r.rank('earliest_victory')}`);
-      if (r.fastest) parts.push(`Fastest ${fmtDur(r.fastest)}${r.rank('fastest')}`);
-      if (r.highestLog > -Infinity) parts.push(`Highest QE ${fmtLog(r.highestLog)}${r.rank('highest_qe')}`);
-      const here = ctx.universe && ctx.universe.id === u.id;
-      return { kind: here ? 'focus' : 'note', text: `${universeLabel(u)} · ${r.clears} clear${r.clears === 1 ? '' : 's'}${here ? ' · you are here' : ''}`, sub: parts.join(' · ') || 'No records saved.' };
-    })];
+  return ctx.universes.map((u) => {
+    const r = universeRecordsFor(ctx, u.id);
+    const here = Boolean(ctx.universe && ctx.universe.id === u.id);
+    // The game files a run's QE when you reincarnate; this run may already be past the record.
+    const live = here ? addLog(lg(ctx.state.totalQuintessenceGained), lg(ctx.state.pendingQuintessence)) : -Infinity;
+    const highest = Math.max(r.highestLog, live);
+    if (highest === -Infinity && r.earliestLog === -Infinity) return null;
+    const kills = ctx.kills.filter((k) => k.universe === u.id).sort((a, b) => a.t - b.t);
+    const first = kills.find((k) => Math.abs(k.qeLog - r.earliestLog) < 1e-6);
+    const k = first || kills[kills.length - 1];
+    return {
+      name: u.typeCode, clears: r.clears, here,
+      highest: highest > -Infinity ? fmtLog(highest) : null,
+      highestNote: live > r.highestLog ? 'this run' : r.rank('highest_qe').replace(/^ \(global (.*)\)$/, '$1'),
+      earliest: r.earliestLog > -Infinity ? fmtLog(r.earliestLog) : null,
+      earliestNote: r.rank('earliest_victory').replace(/^ \(global (.*)\)$/, '$1'),
+      kill: k ? { atk: fmtLog(k.atkLog), hp: fmtLog(k.hpLog), note: [k.approx ? 'approx.' : '', first ? '' : 'latest win'].filter(Boolean).join(', ') } : null,
+    };
+  }).filter(Boolean);
 }
 
 // Cleared universes other than this one, in the game's universe order. Their skills are kept
@@ -3287,6 +3300,7 @@ function setArtistCache(c) {
   }
 }
 const FALLBACK_W = { attack: 1, maxHp: 0.6, armor: 0.3 }; // used when there is no fight to measure against (Min and Max Damage count as the ATK they are worth)
+const FALLBACK_SWAP_GAIN = 0.05; // SWAP_GAIN for the fallback (share of ATK): wide, as it gives most stats no credit at all
 const MEASURE_MS = 1000; // simulation time per reading (all sections together); the rest waits for the next one
 
 // What each sketch is worth for clearing the universe: how much its whole run of rewards raises
@@ -3326,15 +3340,33 @@ function hardFight(ctx, P, id) {
   for (let i = 0; i < 4; i++) { const mid = Math.sqrt(lo * hi); if (at(mid).winRate >= 0.5) hi = mid; else lo = mid; }
   return at(hi).winRate <= HARD_BAND[1] ? { sk, m: hi } : null;
 }
+// An Artist out of reach of any plan (`retryTarget` finds nothing: early in a universe he can need
+// ATK and HP ×100) still tells sketches apart where the fight gets close, so he is scored at the
+// ATK and HP multiple where it is about even. Counts as much as the nearest hard fights together.
+const FAR_REACH = 1e4;
+const FAR_RUNS = 2; // fights per score, times HARD_RUNS: with the Artist far off the scores sit close together
+const FAR_SWAP_GAIN = 0.05; // SWAP_GAIN for these scores: gaps of 2 points showed up as 3+ by chance
+const FAR_FIGHT = 120; // seconds: as SLOW_FIGHT, but there is only one of him
+function farArtist(ctx, P, sk) {
+  const at = (m, runs = 100) => longShot(grown(P, m), sk, ctx.universe, ctx.ta, { budgetMs: 1e9, maxRuns: runs, raw: true });
+  let lo = 1, hi = 0;
+  for (let m = 2; m <= FAR_REACH; m *= 2) { if (at(m).winRate >= 0.5) { hi = m; break; } lo = m; }
+  if (!hi) return null;
+  for (let i = 0; i < 5; i++) { const mid = Math.sqrt(lo * hi); if (at(mid).winRate >= 0.5) hi = mid; else lo = mid; }
+  const r = at(hi, 400);
+  return r.winRate >= HARD_BAND[0] && r.winRate <= HARD_BAND[1] && r.avgFight <= FAR_FIGHT ? { sk: { ...sk, name: 'the Artist' }, m: hi, artist: true } : null;
+}
 // Your win chance in what a set is measured against: the Artist, or its hard fights with nearer
 // ones counting more (1 / m). (Artist stats already include the universe's multipliers; a sketch's
 // don't.) `more` multiplies the fights simulated.
 function measuredOdds(ctx, v, P, more = 1) {
   if (!v.fights) return longShot(P, v.sk, ctx.universe, ctx.ta, { budgetMs: 1e9, maxRuns: 1000, raw: true }).winRate;
-  const all = v.fights.reduce((t, f) => t + 1 / f.m, 0);
+  const near = v.fights.reduce((t, f) => t + (f.artist ? 0 : 1 / f.m), 0) || 1;
+  const runs = HARD_RUNS * more * (v.far ? FAR_RUNS : 1);
+  const all = v.fights.some((f) => f.artist) && v.fights.length > 1 ? near * 2 : near;
   return v.fights.reduce((t, f) => {
-    const w = 1 / f.m / all;
-    return t + w * longShot(grown(P, f.m), f.sk, ctx.universe, ctx.ta, { budgetMs: 1e9, maxRuns: Math.max(100, Math.round(HARD_RUNS * w * more)) }).winRate;
+    const w = (f.artist ? near : 1 / f.m) / all;
+    return t + w * longShot(grown(P, f.m), f.sk, ctx.universe, ctx.ta, { budgetMs: 1e9, maxRuns: Math.max(100, Math.round(runs * w)), raw: Boolean(f.artist) }).winRate;
   }, 0);
 }
 
@@ -3412,8 +3444,8 @@ function artistValues(ctx, rows, eff) {
   const sk = { id: `artist:${u.id}`, stats: artistAt(u.artistStats, homeLevel) };
   const PP = planStats(ctx);
   const retry = retryTarget(ctx, sk, u, PP);
-  if (!retry) return null;
-  const target = scoringTarget(ctx, sk, u, PP, retry);
+  const far = !retry;
+  const target = far ? { atk: 1, hp: 1 } : scoringTarget(ctx, sk, u, PP, retry);
   // How Shop, skills and the universe turn a reward into your stat changes over a run (Armor ×1 at
   // the start, ×12 late), so it is read from the last real run, not from wherever this one stands.
   const late = runShares.last && runShares.last.universe === u.id && runShares.last.battle ? runShares.last : null;
@@ -3424,8 +3456,9 @@ function artistValues(ctx, rows, eff) {
   // chance more than by what changed, and the guarantees with them.
   const at = { atk: lg(PP.attack), hp: lg(PP.maxHp) };
   const kept = valueDone && valueDone.universe === u.id && valueDone.value.at ? valueDone.value : null;
-  const holds = kept && (kept.real === 'run' || real === 'early') && Math.abs(at.atk - kept.at.atk) < Math.log10(2) && Math.abs(at.hp - kept.at.hp) < Math.log10(2);
-  const key = holds ? kept.key : [u.id, Math.round(at.atk * 5), Math.round(at.hp * 5), target.atk, target.hp, real].join('|');
+  // (A set made while the Artist was out of reach ends once he is in reach.)
+  const holds = kept && (far || !kept.far) && (kept.real === 'run' || real === 'early') && Math.abs(at.atk - kept.at.atk) < Math.log10(2) && Math.abs(at.hp - kept.at.hp) < Math.log10(2);
+  const key = holds ? kept.key : [u.id, Math.round(at.atk * 5), Math.round(at.hp * 5), target.atk, target.hp, real, far ? 'far' : ''].join('|');
   if (holds && valueMemo.key !== key) valueMemo = { key, value: kept };
   // Roughs and Frames (guarantee picks), and whatever is in this run's list (the kill plan).
   const here = new Set(ctx.state.availableSketches || []);
@@ -3457,8 +3490,9 @@ function artistValues(ctx, rows, eff) {
       mult.attackSpeed = b > 0 && num(Pn.attackSpeed) > 0 ? num(Pn.attackSpeed) / b : 1;
     }
     v = { key, at, real, P0, sk, scale, mult, retry: target, pts: {}, left: 0 };
-    v.base = measuredOdds(ctx, v, P0);
-    if (v.base >= SURE_WIN) v.pick = { todo: rows.filter((r) => r.rarity !== 'scrap' && r.chance <= HARD_BAND[1]).map((r) => r.id), found: [] };
+    if (far) v.far = true;
+    v.base = far ? 0 : measuredOdds(ctx, v, P0);
+    if (far || v.base >= SURE_WIN) v.pick = { todo: rows.filter((r) => r.rarity !== 'scrap' && r.chance <= HARD_BAND[1]).map((r) => r.id), found: [] };
     // ATK and HP together, for what a Glossary entry is worth (it raises both for good).
     else v.perAtkHp = Math.max(0, (measuredOdds(ctx, v, grown(P0, 1.1)) - v.base) / 0.1);
     valueMemo = { key, value: v };
@@ -3468,6 +3502,7 @@ function artistValues(ctx, rows, eff) {
   if (ctx.measureUntil === undefined) ctx.measureUntil = Date.now() + MEASURE_MS;
   // First which fights to measure in, a few per reading.
   if (v.pick) {
+    if (v.far && v.pick.artist === undefined) v.pick.artist = farArtist(ctx, v.P0, sk);
     while (v.pick.todo.length && Date.now() <= ctx.measureUntil) {
       const f = hardFight(ctx, v.P0, v.pick.todo.shift());
       if (f) v.pick.found.push(f);
@@ -3475,8 +3510,9 @@ function artistValues(ctx, rows, eff) {
     v.left = Math.max(1, todo.length);
     if (v.pick.todo.length) return v;
     // Your odds as you are, on a reading of their own: thousands of fights.
-    if (!v.fights && v.pick.found.length) {
+    if (!v.fights && (v.pick.found.length || v.pick.artist)) {
       v.fights = v.pick.found.sort((a, b) => a.m - b.m).slice(0, HARD_FIGHTS);
+      if (v.pick.artist) v.fights.push(v.pick.artist);
       v.base = measuredOdds(ctx, v, v.P0, 2);
       return v;
     }
@@ -3554,11 +3590,17 @@ function statWorth(ctx) {
 }
 
 // How the picks were weighed, in a sentence.
-const fightNames = (W) => { const n = W.fights.map((f) => f.sk.name); return n.length > 1 ? `${n.slice(0, -1).join(', ')} and ${n[n.length - 1]}` : n[0]; };
-const measuredBy = (W) => (W && W.fights ? `in your nearest hard fights (${fightNames(W)}, nearest first; later ones count less)` : 'against the Artist');
+const fightNames = (W) => { const n = W.fights.filter((f) => !f.artist).map((f) => f.sk.name); return n.length > 1 ? `${n.slice(0, -1).join(', ')} and ${n[n.length - 1]}` : n[0]; };
+const measuredBy = (W) => {
+  if (!W || !W.fights) return 'against the Artist';
+  const artist = W.fights.find((f) => f.artist);
+  const hard = fightNames(W) ? `in your nearest hard fights (${fightNames(W)}, nearest first; later ones count less)` : '';
+  const him = artist ? `against the Artist where that fight gets close (ATK and HP ×${Number(artist.m.toPrecision(2))})` : '';
+  return hard && him ? `half ${him}, half ${hard}` : hard || him;
+};
 function weightsNote(W, measuring = 0) {
   if (!W) return measuring ? `Weighed by ATK, Min and Max Damage, HP and Armor for now, at your best run in this universe: still simulating ${measuring} sketches against the Artist, and the picks switch to that once all are done.` : 'Weighed by ATK, Min and Max Damage, HP and Armor (no Artist fight to measure against yet), at your best run in this universe.';
-  if (W.fights) return `Each is what a full run of its rewards adds to your chance ${measuredBy(W)}; the Artist is already a sure win.${measuring ? ` Re-measuring for your new best run (${measuring} sketches); these picks hold until that is done.` : ''}`;
+  if (W.fights) return `Each is what a full run of its rewards adds to your chance ${measuredBy(W)}; the Artist is ${W.far ? 'out of reach for now' : 'already a sure win'}.${measuring ? ` Re-measuring for your new best run (${measuring} sketches); these picks hold until that is done.` : ''}`;
   return `Each is what a full run of its rewards adds to your chance against the Artist at ATK ×${W.retry.atk}${W.retry.hp > 1 ? ` and HP ×${W.retry.hp}` : ''} of your best run here (${Math.round(W.base * 100)}% a try without it).${measuring ? ` Re-measuring for your new best run (${measuring} sketches); these picks hold until that is done.` : ''}`;
 }
 
@@ -4123,7 +4165,7 @@ function beatEveryRunItems(ctx) {
   // Runs go on after the Artist is beaten, for QE: Concept milestones come first then.
   const done = Boolean(ctx.mv.currentUniverseArtistDefeated);
   const { rows, eff, payable, weights: W, measuring } = beatCandidates(ctx);
-  const swapGain = W && W.fights ? HARD_SWAP_GAIN : SWAP_GAIN;
+  const swapGain = !W ? FALLBACK_SWAP_GAIN : W.far ? FAR_SWAP_GAIN : W.fights ? HARD_SWAP_GAIN : SWAP_GAIN;
   const items = [];
   const sel = ctx.state.guaranteedSketchSelections || {};
   const chosenAll = new Set(Object.values(sel).flatMap((v) => (Array.isArray(v) ? v : [])));
@@ -4225,7 +4267,7 @@ function beatEveryRunItems(ctx) {
     // A late one (see winsSoon) counts at LATE_SHARE of its worth; the tool payer keeps its slot.
     const late = (r) => !r.toolSource && !winsSoon(r);
     const worth = (r) => r.value * (late(r) ? LATE_SHARE : 1);
-    const edge = (r) => worth(r) + (W && isSel(r) ? swapGain : 0);
+    const edge = (r) => worth(r) + (isSel(r) ? swapGain : 0);
     const pool = rows.filter((r) => r.rarity === rar && (okChance(r) || r.toolSource)).sort((a, b) => edge(b) - edge(a));
     const pickText = (p) => {
       if (!late(p)) return rowText(p);
@@ -4233,7 +4275,7 @@ function beatEveryRunItems(ctx) {
       return t.endsWith(')') ? `${t.slice(0, -1)}, late in a run: counts half)` : `${t} (late in a run: counts half)`;
     };
     // Said only when it changed the picks: a late sketch that would have made the cut on full worth.
-    const byFull = pool.slice().sort((a, b) => (b.value + (W && isSel(b) ? swapGain : 0)) - (a.value + (W && isSel(a) ? swapGain : 0)));
+    const byFull = pool.slice().sort((a, b) => (b.value + (isSel(b) ? swapGain : 0)) - (a.value + (isSel(a) ? swapGain : 0)));
     const lateCut = !W && measuring ? [] : byFull.slice(0, slots).filter(late);
     const picks = [...conceptPicks[rar]];
     let used = picks.length;

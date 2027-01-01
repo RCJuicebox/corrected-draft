@@ -4,6 +4,7 @@ const path = require('path');
 const { loadData } = require('./refs');
 const { analyze, codeAlerts, featAlerts, predictWin, killPlanInputs, lg, getArtistCache, setArtistCache, getRunShares, setRunShares } = require('./strategy');
 const { createFightTracker } = require('./fights');
+const { createKillTracker } = require('./artistkills');
 const { redrawList, firstWinRemovals, pivotPlan } = require('./redraw');
 const { killPlan } = require('./killplan');
 const { autoUpdater } = require('electron-updater');
@@ -178,6 +179,7 @@ function recordDeaths(state, now) {
 // Fight results next to the predicted odds (see fights.js). Watched in the background, every
 // save write, whichever tab is open; only read, never written to the save.
 let fightTracker = null;
+let killTracker = null; // your stats at each Artist win (see artistkills.js)
 let fightWatchMtime = -1;
 function watchFights() {
   if (!strategyData) return;
@@ -187,11 +189,13 @@ function watchFights() {
       predict: (state, id) => predictWin(state, strategyData, id),
     });
   }
+  if (!killTracker) killTracker = createKillTracker({ file: path.join(app.getPath('userData'), 'artist-kills.json'), lg });
   try {
     const save = newestSave();
     if (!save || save.mtime === fightWatchMtime) return;
     const state = JSON.parse(Buffer.from(fs.readFileSync(save.file, 'utf8'), 'base64').toString('utf8')).state;
     fightWatchMtime = save.mtime;
+    killTracker.observe(state, save.mtime);
     if (fightTracker.observe(state, save.mtime).length) fightTracker.flush();
   } catch { /* caught mid-write: next time */ }
 }
@@ -228,7 +232,7 @@ ipcMain.handle('strategy', (_e, opts) => {
     recordPending(state);
     let killPlan = null;
     try { const rm = removalsFor(state); killPlan = rm && rm.plan; } catch { /* the Beat tab shows no kill plan this time */ }
-    lastStrategy = { ok: true, ...analyze(state, strategyData, Date.now(), pendingHistory, { deaths: deathLog, reset: (opts && opts.reset) || null, fightLog: fightTracker ? fightTracker.entries() : [] }), killPlan, readAt: Date.now(), saveAgeMs };
+    lastStrategy = { ok: true, ...analyze(state, strategyData, Date.now(), pendingHistory, { deaths: deathLog, reset: (opts && opts.reset) || null, fightLog: fightTracker ? fightTracker.entries() : [], kills: killTracker ? killTracker.entries() : [] }), killPlan, readAt: Date.now(), saveAgeMs };
     saveArtistCache();
     saveRunShares();
     return lastStrategy;
